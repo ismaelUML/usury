@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-and-python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust unit tests
+        run: cargo test
+
+      - name: Install uv and Python 3.13
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Create venv and install deps
+        run: |
+          uv venv --python 3.13
+          uv pip install numpy rich scipy typer maturin pytest ruff
+
+      - name: Build PyO3 extension (release)
+        run: uv run --no-sync maturin develop --release
+
+      - name: Lint with ruff
+        run: uv run --no-sync ruff check python tests
+
+      - name: Run Python test suite
+        run: uv run --no-sync pytest -v

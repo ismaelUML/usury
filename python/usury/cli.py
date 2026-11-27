@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from usury import __version__
+from usury._core import analyze_with_backtest, backtest_repo, diff_repo_ast
+from usury.calibration import (
+    PILLAR_NAMES,
+    CalibrationReport,
+    ScoredHotspot,
+    calibrate_from_backtest,
+    score_hotspots,
+)
+from usury.config import load_config
+from usury.diff import evaluate_diff_impact, render_diff_markdown
+from usury.report_html import generate_html_report
+
+app = typer.Typer(
+    name="usury",
+    help="Motor de deuda tecnica calibrado por evidencia historica del propio repositorio.",
+    no_args_is_help=True,
+)
+console = Console()
+
+PILLAR_LABELS = {
+    "movement": "Movimiento (churn/commits)",
+    "complexity_peak": "Pico estructural (max fn cog)",
+    "social_friction": "Friccion social (autores)",
+    "blast_radius": "Radio de explosion (coupling)",
+}
+
+
+def _validate_repo(repo: Path) -> Path:
+    resolved = repo.resolve()
+    if not (resolved / ".git").exists():
+        console.print(f"[bold red]Error:[/bold red] {resolved} no es un repositorio git.")
+        raise typer.Exit(code=1)
+    return resolved
+
+
+def _render_calibration_panel(cal: CalibrationReport, total_ms: float, total_commits: int) -> None:
+    conf_color = {"high": "green", "medium": "yellow", "low": "red"}[cal.confidence]
+    weights_line = " | ".join(
+        f"{p}: [bold]{cal.weights[p]*100:.0f}%[/bold] (ρ={cal.pillar_rhos[p]:+.2f})"
+        for p in PILLAR_NAMES
+    )
+    warning = ""
+    if cal.confidence == "low":
+        warning = (
+            "\n[yellow]Aviso honesto:[/yellow] muestra historica chica o senal debil; "
+            "los pesos se mantienen cerca del prior conservador para evitar overfitting."
+        )
+
+    console.print(
+        Panel(
+            f"[bold]Usury v{__version__}[/bold] — Auto-calibracion empirica (T1 -> T2)  "
+            f"[dim](Rust core: {total_ms:.1f} ms | {total_commits} commits)[/dim]\n"
+            f"Backtest sin leakage ({cal.t1_commits} -> {cal.t2_commits} commits, N={cal.sample_size} archivos): "
+            f"Spearman ρ=[bold]{cal.backtest_rho:+.2f}[/bold] | "
+            f"Top 20% captura [bold]{cal.top20_bug_capture*100:.0f}%[/bold] de fixes futuros "
+            f"(vs Solo-AST: {cal.ast_only_top20_capture*100:.0f}%) | "
+            f"Confianza: [{conf_color}]{cal.confidence.upper()}[/{conf_color}] "
+            f"(λ={cal.shrinkage_lambda:.2f})\n"
+            f"Pesos calibrados: {weights_line}"
+            f"{warning}",
+            border_style="cyan",
+        )
+    )
+
+
+def _format_driver_evidence(item: ScoredHotspot) -> str:
+    f = item.snapshot
+    p = item.dominant_pillar
+    if p == "blast_radius":
+        return f"coupling ({f.in_coupled_partners} hubs, {f.coupling_cochanges} co-cambios)"
+    if p == "complexity_peak":
+        return f"complejidad (max_fn={f.max_func_cognitive}, {f.max_func_lines}L)"
+    if p == "social_friction":
+        return f"autores ({f.authors} devs distintos)"
+    return f"churn ({f.commits} commits, {f.churn_lines}L)"
+
+
+@app.command()
+def analyze(
+    repo: Annotated[
+        Path, typer.Argument(help="Ruta del repositorio git a analizar.")
+    ] = Path("."),
+    max_commits: Annotated[int, typer.Option("--max-commits", "-n", help="Ventana de commits.")] = 2500,
+    min_commits: Annotated[int, typer.Option("--min-commits", help="Minimo de commits por archivo.")] = 3,
+    rework_days: Annotated[int, typer.Option("--rework-days", help="Ventana en dias para rework temprano.")] = 14,
+    top: Annotated[int, typer.Option("--top", "-k", help="Cantidad de hotspots a mostrar.")] = 10,
+    include_tests: Annotated[bool, typer.Option("--include-tests", help="Incluir archivos de tests.")] = False,
+    html_out: Annotated[
+        Path | None,
+        typer.Option("--html", help="Exporta un reporte HTML estatico autocontenido a esta ruta."),
+    ] = None,
+) -> None:
+    """Analiza el repo, calibra pesos por backtest T1->T2 y rankea los hotspots reales."""
+    repo_path = _validate_repo(repo)
+    cfg = load_config(repo_path)
+
+    full = analyze_with_backtest(
+        str(repo_path),
+        max_commits=max_commits,
+        min_commits=min_commits,
+        rework_days=rework_days,
+        include_tests=include_tests,
+    )
+    snap = full.snapshot
+    bt = full.backtest
+
+    cal = calibrate_from_backtest(bt)
+    filtered_files = [f for f in snap.files if not cfg.is_ignored(f.path)]
+    ranked = score_hotspots(filtered_files, cal.weights)
+    filtered_pairs = [
+        p for p in snap.coupling_pairs if not cfg.is_ignored(p.file_a) and not cfg.is_ignored(p.file_b)
+    ]
+
+    _render_calibration_panel(cal, full.elapsed_ms, snap.total_commits)
+
+    if not ranked:
+        console.print("[yellow]No se encontraron archivos Python/Rust elegibles en la ventana.[/yellow]")
+        return
+
+    hot_table = Table(title=f"Top {min(top, len(ranked))} Hotspots calibrados (evidencia verificable)")
+    hot_table.add_column("Archivo", style="cyan", overflow="fold")
+    hot_table.add_column("Score", justify="right", style="bold")
+    hot_table.add_column("Commits", justify="right")
+    hot_table.add_column("Fixes", justify="right")
+    hot_table.add_column("Rework", justify="right")
+    hot_table.add_column("MaxFnCog", justify="right")
+    hot_table.add_column("InHub", justify="right")
+    hot_table.add_column("Driver dominante", style="magenta")
+
+    for item in ranked[:top]:
+        f = item.snapshot
+        label = f"{f.path} [dim][essential][/dim]" if cfg.is_essential(f.path) else f.path
+        hot_table.add_row(
+            label,
+            f"{item.score*100:.0f}",
+            str(f.commits),
+            f"{f.fix_commits} ({f.fix_ratio*100:.0f}%)",
+            f"{f.early_rework_rate*100:.0f}%",
+            str(f.max_func_cognitive),
+            f"{f.in_coupled_partners} ({f.coupling_cochanges})",
+            _format_driver_evidence(item),
+        )
+    console.print(hot_table)
+
+    if filtered_pairs:
+        console.print()
+        cp_table = Table(title="Top Acoplamiento Temporal (archivos que cambian juntos)")
+        cp_table.add_column("Archivo A", style="cyan", overflow="fold")
+        cp_table.add_column("Archivo B", style="cyan", overflow="fold")
+        cp_table.add_column("Co-cambios", justify="right")
+        cp_table.add_column("P(B|A)", justify="right")
+        cp_table.add_column("P(A|B)", justify="right")
+        for pair in filtered_pairs[:8]:
+            cp_table.add_row(
+                pair.file_a,
+                pair.file_b,
+                str(pair.co_changes),
+                f"{pair.confidence_a_to_b*100:.0f}%",
+                f"{pair.confidence_b_to_a*100:.0f}%",
+            )
+        console.print(cp_table)
+
+    if html_out is not None:
+        written = generate_html_report(
+            repo_name=repo_path.name,
+            total_commits=snap.total_commits,
+            elapsed_ms=full.elapsed_ms,
+            cal=cal,
+            hotspots=ranked,
+            coupling_pairs=filtered_pairs,
+            config=cfg,
+            output_path=html_out,
+        )
+        console.print(f"\n[green]Reporte HTML generado en:[/green] {written.resolve()}")
+
+
+@app.command()
+def diff(
+    repo: Annotated[Path, typer.Argument(help="Ruta del repositorio git.")] = Path("."),
+    base: Annotated[str, typer.Option("--base", "-b", help="Ref base para comparar (ej. main, HEAD~5).")] = "HEAD~1",
+    head: Annotated[
+        str | None,
+        typer.Option("--head", help="Ref destino (si se omite, analiza el working tree actual)."),
+    ] = None,
+    max_commits: Annotated[int, typer.Option("--max-commits", "-n")] = 2500,
+    min_commits: Annotated[int, typer.Option("--min-commits")] = 3,
+    rework_days: Annotated[int, typer.Option("--rework-days")] = 14,
+    include_tests: Annotated[bool, typer.Option("--include-tests")] = False,
+    output_format: Annotated[
+        str,
+        typer.Option("--format", "-f", help="Formato de salida: rich | markdown"),
+    ] = "rich",
+    fail_on_regression: Annotated[
+        bool,
+        typer.Option("--fail-on-regression", help="Retorna exit code 2 si aumenta complejidad en un hotspot critico."),
+    ] = False,
+) -> None:
+    """Analiza el impacto de un PR o working tree: hotspots tocados, delta AST y co-cambios olvidados."""
+    repo_path = _validate_repo(repo)
+    cfg = load_config(repo_path)
+
+    full = analyze_with_backtest(
+        str(repo_path),
+        max_commits=max_commits,
+        min_commits=min_commits,
+        rework_days=rework_days,
+        include_tests=include_tests,
+    )
+    diff_res = diff_repo_ast(str(repo_path), base, head, include_tests=include_tests)
+
+    cal = calibrate_from_backtest(full.backtest)
+    ranked = score_hotspots(
+        [f for f in full.snapshot.files if not cfg.is_ignored(f.path)],
+        cal.weights,
+    )
+
+    report = evaluate_diff_impact(
+        base_ref=base,
+        head_ref=head,
+        changed_files=diff_res.changed_files,
+        ast_deltas=diff_res.ast_deltas,
+        ranked_hotspots=ranked,
+        coupling_pairs=full.snapshot.coupling_pairs,
+        config=cfg,
+    )
+
+    if output_format.lower() == "markdown":
+        typer.echo(render_diff_markdown(report, cal))
+    else:
+        ref_label = f"{base}..{head}" if head else f"{base} -> working tree"
+        console.print(
+            Panel(
+                f"[bold]Usury Diff[/bold] ({ref_label})  "
+                f"[dim](Rust core: {full.elapsed_ms + diff_res.elapsed_ms:.1f} ms)[/dim]\n"
+                f"Archivos modificados en diff: [bold]{len(diff_res.changed_files)}[/bold] | "
+                f"Hotspots criticos tocados: [bold]{report.critical_hotspot_hits}[/bold] | "
+                f"Regresiones de MaxFnCog: [bold]{report.complexity_regressions}[/bold] | "
+                f"Posibles co-cambios olvidados: [bold]{len(report.missing_partners)}[/bold]",
+                border_style="yellow" if (report.critical_hotspot_hits or report.missing_partners) else "green",
+            )
+        )
+
+        if report.touched_files:
+            t_table = Table(title="Impacto en archivos modificados")
+            t_table.add_column("Archivo", style="cyan", overflow="fold")
+            t_table.add_column("Score (Rank)", justify="right", style="bold")
+            t_table.add_column("MaxFnCog Delta", justify="right")
+            t_table.add_column("SLOC Delta", justify="right")
+            t_table.add_column("Fixes hist.", justify="right")
+            t_table.add_column("Driver / Nota", style="magenta")
+
+            for t in report.touched_files:
+                score_s = f"{t.hotspot.score*100:.0f} (#{t.rank})" if t.hotspot and t.rank else "nuevo"
+                if t.ast_delta and t.ast_delta.after_max_func_cog is not None:
+                    b_c = t.ast_delta.before_max_func_cog
+                    a_c = t.ast_delta.after_max_func_cog
+                    if b_c is None:
+                        cog_s = f"nuevo ({a_c})"
+                    else:
+                        d_c = a_c - b_c
+                        color = "red" if d_c > 0 else ("green" if d_c < 0 else "dim")
+                        cog_s = f"[{color}]{b_c} -> {a_c} ({d_c:+d})[/{color}]"
+                else:
+                    cog_s = "-"
+                sloc_s = f"{t.sloc_delta:+d}" if t.sloc_delta is not None else "-"
+                fix_s = (
+                    f"{t.hotspot.snapshot.fix_commits} ({t.hotspot.snapshot.fix_ratio*100:.0f}%)"
+                    if t.hotspot
+                    else "-"
+                )
+                note = _format_driver_evidence(t.hotspot) if t.hotspot else "sin historial"
+                if t.is_essential:
+                    note = f"[essential] {note}"
+                t_table.add_row(t.path, score_s, cog_s, sloc_s, fix_s, note)
+            console.print(t_table)
+        else:
+            console.print("[dim]No se modificaron archivos Python/Rust trackeados en este diff.[/dim]")
+
+        if report.missing_partners:
+            console.print()
+            m_table = Table(title="Posibles co-cambios olvidados (acoplamiento temporal)")
+            m_table.add_column("Tocaste", style="cyan", overflow="fold")
+            m_table.add_column("Suele cambiar con (ausente en diff)", style="yellow", overflow="fold")
+            m_table.add_column("Confianza", justify="right", style="bold")
+            m_table.add_column("Co-cambios", justify="right")
+            for m in report.missing_partners[:8]:
+                m_table.add_row(
+                    m.changed_file,
+                    m.missing_partner,
+                    f"{m.confidence*100:.0f}%",
+                    str(m.co_changes),
+                )
+            console.print(m_table)
+
+    if fail_on_regression:
+        has_hotspot_regression = any(
+            t.hotspot is not None
+            and not t.is_essential
+            and t.hotspot.score >= cfg.hotspot_score_threshold
+            and (t.max_func_cog_delta or 0) > 0
+            for t in report.touched_files
+        )
+        if has_hotspot_regression:
+            raise typer.Exit(code=2)
+
+
+@app.command()
+def backtest(
+    repo: Annotated[Path, typer.Argument(help="Ruta del repositorio git.")] = Path("."),
+    max_commits: Annotated[int, typer.Option("--max-commits", "-n")] = 2500,
+    min_commits: Annotated[int, typer.Option("--min-commits")] = 3,
+    rework_days: Annotated[int, typer.Option("--rework-days")] = 14,
+    split_ratio: Annotated[float, typer.Option("--split-ratio", help="Fraccion del historial usada como T1.")] = 0.55,
+    include_tests: Annotated[bool, typer.Option("--include-tests")] = False,
+) -> None:
+    """Audita si las metricas medidas en T1 predicen realmente los bugs y rework futuros en T2."""
+    repo_path = _validate_repo(repo)
+    bt = backtest_repo(
+        str(repo_path),
+        max_commits=max_commits,
+        min_commits=min_commits,
+        rework_days=rework_days,
+        split_ratio=split_ratio,
+        include_tests=include_tests,
+    )
+    cal = calibrate_from_backtest(bt)
+    _render_calibration_panel(cal, bt.elapsed_ms, bt.total_commits)
+
+    if not bt.rows:
+        console.print("[yellow]No hay suficientes archivos para correr el backtest.[/yellow]")
+        return
+
+    p_table = Table(title="Calibracion por pilar (T1 -> dolor futuro en T2)")
+    p_table.add_column("Pilar", style="cyan")
+    p_table.add_column("Spearman ρ (T1->T2)", justify="right")
+    p_table.add_column("Peso calibrado", justify="right", style="bold")
+    for p in PILLAR_NAMES:
+        p_table.add_row(
+            PILLAR_LABELS[p],
+            f"{cal.pillar_rhos[p]:+.2f}",
+            f"{cal.weights[p]*100:.1f}%",
+        )
+    console.print(p_table)
+
+    scored_t1 = score_hotspots([r.t1 for r in bt.rows], cal.weights)
+    row_by_path = {r.t1.path: r for r in bt.rows}
+
+    console.print()
+    bt_table = Table(title="Backtest real: Top 10 alertados al final de T1 vs realidad en T2")
+    bt_table.add_column("Archivo", style="cyan", overflow="fold")
+    bt_table.add_column("Score T1", justify="right")
+    bt_table.add_column("T1 Fixes", justify="right")
+    bt_table.add_column("T1 MaxFnCog", justify="right")
+    bt_table.add_column("T1 CoChanges", justify="right")
+    bt_table.add_column("-> T2 Fixes (real)", justify="right", style="bold")
+    bt_table.add_column("-> T2 Rework (lin)", justify="right")
+
+    for item in scored_t1[:10]:
+        r = row_by_path[item.snapshot.path]
+        bt_table.add_row(
+            r.t1.path,
+            f"{item.score*100:.0f}",
+            str(r.t1.fix_commits),
+            str(r.t1.max_func_cognitive),
+            str(r.t1.coupling_cochanges),
+            str(r.t2_fix_commits),
+            str(r.t2_rework_lines),
+        )
+    console.print(bt_table)
+
+
+if __name__ == "__main__":
+    app()

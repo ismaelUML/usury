@@ -1,0 +1,28 @@
+[package]
+name = "usury-core"
+version = "0.1.0"
+edition = "2024"
+description = "Motor Rust de Usury: git forensics paralelo y complejidad cognitiva multi-lenguaje"
+
+[lib]
+name = "_core"
+path = "rust/src/lib.rs"
+# rlib + cdylib permite correr `cargo test` nativo sin pelear con el linker de Python en Windows
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+python = ["dep:pyo3"]
+extension-module = ["python", "pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.25", features = ["abi3-py310"], optional = true }
+rayon = "1.10"
+regex = "1.11"
+tree-sitter = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

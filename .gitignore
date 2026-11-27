@@ -1,0 +1,12 @@
+.venv/
+target/
+__pycache__/
+*.pyc
+*.pyd
+*.pdb
+*.so
+.pytest_cache/
+.ruff_cache/
+dist/
+*.egg-info/
+*-report.html

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "usury"
+version = "0.1.0"
+description = "Evidence-calibrated technical debt engine: Rust core + empirical self-backtesting"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=2.0",
+    "rich>=13.9",
+    "scipy>=1.14",
+    "typer>=0.15",
+]
+
+[project.optional-dependencies]
+dev = [
+    "maturin>=1.7",
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[project.scripts]
+usury = "usury.cli:app"
+
+[tool.maturin]
+python-source = "python"
+module-name = "usury._core"
+features = ["extension-module"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
