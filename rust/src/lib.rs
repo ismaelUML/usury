@@ -116,6 +116,7 @@ mod py_bindings {
         pub t1_commits: usize,
         pub t2_commits: usize,
         pub split_sha: String,
+        pub split_ts: i64,
         pub rows: Vec<PyTemporalRow>,
         pub elapsed_ms: f64,
     }
@@ -208,6 +209,7 @@ mod py_bindings {
                 t1_commits: 0,
                 t2_commits: 0,
                 split_sha: String::new(),
+                split_ts: 0,
                 rows: Vec::new(),
                 elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
             });
@@ -221,6 +223,7 @@ mod py_bindings {
             .last()
             .map(|c| c.sha.clone())
             .unwrap_or_default();
+        let split_ts = t1_commits.last().map_or(0, |c| c.ts);
 
         let (t1_git, _) = aggregate_git_signals(t1_commits, rework_days, min_co_changes);
         let (t2_git, _) = aggregate_git_signals(t2_commits, rework_days, min_co_changes);
@@ -257,6 +260,7 @@ mod py_bindings {
             t1_commits: t1_commits.len(),
             t2_commits: t2_commits.len(),
             split_sha,
+            split_ts,
             rows,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         })

@@ -19,6 +19,7 @@ from usury.calibration import (
 )
 from usury.config import load_config
 from usury.diff import evaluate_diff_impact, render_diff_markdown
+from usury.github_evidence import FilePrFriction, aggregate_pr_friction, load_github_prs
 from usury.report_html import generate_html_report
 
 app = typer.Typer(
@@ -44,12 +45,18 @@ def _validate_repo(repo: Path) -> Path:
     return resolved
 
 
-def _render_calibration_panel(cal: CalibrationReport, total_ms: float, total_commits: int) -> None:
+def _render_calibration_panel(
+    cal: CalibrationReport,
+    total_ms: float,
+    total_commits: int,
+    pr_status: str | None = None,
+) -> None:
     conf_color = {"high": "green", "medium": "yellow", "low": "red"}[cal.confidence]
     weights_line = " | ".join(
         f"{p}: [bold]{cal.weights[p]*100:.0f}%[/bold] (ρ={cal.pillar_rhos[p]:+.2f})"
         for p in PILLAR_NAMES
     )
+    pr_line = f"\nEvidencia GitHub PRs: {pr_status}" if pr_status else ""
     warning = ""
     if cal.confidence == "low":
         warning = (
@@ -68,6 +75,7 @@ def _render_calibration_panel(cal: CalibrationReport, total_ms: float, total_com
             f"Confianza: [{conf_color}]{cal.confidence.upper()}[/{conf_color}] "
             f"(λ={cal.shrinkage_lambda:.2f})\n"
             f"Pesos calibrados: {weights_line}"
+            f"{pr_line}"
             f"{warning}",
             border_style="cyan",
         )
@@ -100,6 +108,12 @@ def analyze(
         Path | None,
         typer.Option("--html", help="Exporta un reporte HTML estatico autocontenido a esta ruta."),
     ] = None,
+    github: Annotated[
+        str | None,
+        typer.Option("--github", help="Slug 'owner/repo' para sumar friccion real de PR reviews."),
+    ] = None,
+    max_prs: Annotated[int, typer.Option("--max-prs", help="Cantidad maxima de PRs mergeados a ingerir.")] = 150,
+    no_cache: Annotated[bool, typer.Option("--no-cache", help="Ignorar cache local de PRs de GitHub.")] = False,
 ) -> None:
     """Analiza el repo, calibra pesos por backtest T1->T2 y rankea los hotspots reales."""
     repo_path = _validate_repo(repo)
@@ -115,14 +129,40 @@ def analyze(
     snap = full.snapshot
     bt = full.backtest
 
-    cal = calibrate_from_backtest(bt)
+    pr_all: dict[str, FilePrFriction] = {}
+    pr_t2: dict[str, FilePrFriction] | None = None
+    pr_status: str | None = None
+    if github:
+        try:
+            prs, mode = load_github_prs(
+                repo_path,
+                github,
+                max_prs=max_prs,
+                use_cache=not no_cache,
+            )
+            pr_all = aggregate_pr_friction(prs)
+            pr_t2 = aggregate_pr_friction(prs, after_ts=bt.split_ts)
+            cal_preview_matched = sum(1 for r in bt.rows if r.t1.path in pr_t2)
+            extra = (
+                " [yellow](sin GITHUB_TOKEN: limitado a 15 PRs por REST)[/yellow]"
+                if mode == "rest-no-token"
+                else ""
+            )
+            pr_status = (
+                f"[bold]{len(prs)}[/bold] PRs ({mode}) | "
+                f"{cal_preview_matched} archivos con PRs en T2{extra}"
+            )
+        except (RuntimeError, ValueError, OSError) as exc:
+            console.print(f"[yellow]Aviso GitHub PRs omitidos:[/yellow] {exc}")
+
+    cal = calibrate_from_backtest(bt, t2_pr_friction=pr_t2)
     filtered_files = [f for f in snap.files if not cfg.is_ignored(f.path)]
     ranked = score_hotspots(filtered_files, cal.weights)
     filtered_pairs = [
         p for p in snap.coupling_pairs if not cfg.is_ignored(p.file_a) and not cfg.is_ignored(p.file_b)
     ]
 
-    _render_calibration_panel(cal, full.elapsed_ms, snap.total_commits)
+    _render_calibration_panel(cal, full.elapsed_ms, snap.total_commits, pr_status=pr_status)
 
     if not ranked:
         console.print("[yellow]No se encontraron archivos Python/Rust elegibles en la ventana.[/yellow]")
@@ -136,12 +176,14 @@ def analyze(
     hot_table.add_column("Rework", justify="right")
     hot_table.add_column("MaxFnCog", justify="right")
     hot_table.add_column("InHub", justify="right")
+    if pr_all:
+        hot_table.add_column("PR Friction", justify="right")
     hot_table.add_column("Driver dominante", style="magenta")
 
     for item in ranked[:top]:
         f = item.snapshot
         label = f"{f.path} [dim][essential][/dim]" if cfg.is_essential(f.path) else f.path
-        hot_table.add_row(
+        row_cells = [
             label,
             f"{item.score*100:.0f}",
             str(f.commits),
@@ -149,8 +191,14 @@ def analyze(
             f"{f.early_rework_rate*100:.0f}%",
             str(f.max_func_cognitive),
             f"{f.in_coupled_partners} ({f.coupling_cochanges})",
-            _format_driver_evidence(item),
-        )
+        ]
+        if pr_all:
+            prf = pr_all.get(f.path)
+            row_cells.append(
+                f"{prf.avg_friction:.1f} ({prf.pr_count} PRs)" if prf else "-"
+            )
+        row_cells.append(_format_driver_evidence(item))
+        hot_table.add_row(*row_cells)
     console.print(hot_table)
 
     if filtered_pairs:

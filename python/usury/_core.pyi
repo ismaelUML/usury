@@ -46,6 +46,7 @@ class PyBacktestData:
     t1_commits: int
     t2_commits: int
     split_sha: str
+    split_ts: int
     rows: list[PyTemporalRow]
     elapsed_ms: float
 

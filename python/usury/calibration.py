@@ -6,6 +6,7 @@ import numpy as np
 from scipy.stats import rankdata, spearmanr
 
 from usury._core import PyBacktestData, PyFileSnapshot
+from usury.github_evidence import FilePrFriction
 
 PILLAR_NAMES = ("movement", "complexity_peak", "social_friction", "blast_radius")
 
@@ -37,6 +38,8 @@ class CalibrationReport:
     split_sha: str
     t1_commits: int
     t2_commits: int
+    pr_enriched: bool = False
+    pr_matched_files: int = 0
 
 
 @dataclass(frozen=True)
@@ -93,7 +96,10 @@ def _top_k_capture(scores: np.ndarray, future_fixes: np.ndarray, frac: float = 0
     return float(future_fixes[top_idx].sum() / total)
 
 
-def calibrate_from_backtest(bt: PyBacktestData) -> CalibrationReport:
+def calibrate_from_backtest(
+    bt: PyBacktestData,
+    t2_pr_friction: dict[str, FilePrFriction] | None = None,
+) -> CalibrationReport:
     rows = bt.rows
     n = len(rows)
     if n < 8:
@@ -118,7 +124,28 @@ def calibrate_from_backtest(bt: PyBacktestData) -> CalibrationReport:
     y_fixes_raw = np.array([r.t2_fix_commits for r in rows], dtype=float)
     y_fixes = np.log1p(y_fixes_raw)
     y_rework = np.log1p([r.t2_rework_lines for r in rows])
-    y_future_pain = 0.50 * _pct_rank(y_fixes) + 0.50 * _pct_rank(y_rework)
+
+    pr_enriched = False
+    pr_matched = 0
+    if t2_pr_friction:
+        y_pr = np.array(
+            [t2_pr_friction[r.t1.path].avg_friction if r.t1.path in t2_pr_friction else 0.0 for r in rows],
+            dtype=float,
+        )
+        pr_matched = int(np.sum(y_pr > 0.0))
+        # Solo mezclamos friccion de PR si al menos 5 archivos del backtest tienen PRs en T2;
+        # si no, meter ceros por todos lados distorsionaria los percentiles.
+        if pr_matched >= 5:
+            pr_enriched = True
+            y_future_pain = (
+                0.35 * _pct_rank(y_fixes)
+                + 0.35 * _pct_rank(y_rework)
+                + 0.30 * _pct_rank(np.log1p(y_pr))
+            )
+        else:
+            y_future_pain = 0.50 * _pct_rank(y_fixes) + 0.50 * _pct_rank(y_rework)
+    else:
+        y_future_pain = 0.50 * _pct_rank(y_fixes) + 0.50 * _pct_rank(y_rework)
 
     # Medimos cuanto predijo CADA pilar el dolor futuro real en T2
     pillar_rhos = {p: _safe_spearman(pillars[p], y_future_pain) for p in PILLAR_NAMES}
@@ -169,6 +196,8 @@ def calibrate_from_backtest(bt: PyBacktestData) -> CalibrationReport:
         split_sha=bt.split_sha,
         t1_commits=bt.t1_commits,
         t2_commits=bt.t2_commits,
+        pr_enriched=pr_enriched,
+        pr_matched_files=pr_matched,
     )
 
 
