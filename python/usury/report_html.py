@@ -79,8 +79,8 @@ def generate_html_report(
 ) -> Path:
     """
     Genera un reporte HTML autocontenido (cero CDNs, 100% offline) con jerarquia
-    editorial clara, contraste AA en modo papel y modo carbon, contribucion exacta
-    por pilar (cero caja negra) y soporte de teclado/lectores de pantalla.
+    editorial clara, cards compactas orientadas a la accion, ecuacion exacta del score
+    en el inspector y soporte completo de teclado/accesibilidad.
     """
     partners_by_file: dict[str, list[dict[str, object]]] = {}
     for pair in coupling_pairs:
@@ -111,7 +111,6 @@ def generate_html_report(
             else None
         )
         diagnosis, action = _recommended_action(item, top_p)
-        # Contribucion exacta en puntos (sobre 100) para que el score nunca sea caja negra
         contributions = {
             p: round(cal.weights[p] * item.pillar_percentiles[p] * 100, 1)
             for p in PILLAR_NAMES
@@ -184,10 +183,10 @@ def generate_html_report(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Usury Ledger — {safe_title}</title>
+<title>Usury — {safe_title}</title>
 <style>
   :root {{
-    /* Editorial paper & high-contrast printer inks (WCAG AA on #fff and #f7f5f0) */
+    /* Warm paper & consistent WCAG-AA inks */
     --bg: #f7f5f0;
     --surface: #ffffff;
     --surface-alt: #f0ede6;
@@ -197,14 +196,12 @@ def generate_html_report(
     --ink: #161411;
     --ink-2: #3d3932;
     --muted: #666055;
+    --bar-ink: #3a352e;
     --oxblood: #b42318;
-    --oxblood-tint: rgba(180, 35, 24, 0.055);
+    --oxblood-tint: rgba(180, 35, 24, 0.05);
     --petrol: #16597a;
-    --petrol-tint: rgba(22, 89, 122, 0.07);
     --ochre: #9a5508;
-    --ochre-tint: rgba(154, 85, 8, 0.07);
     --pine: #166534;
-    --pine-tint: rgba(22, 101, 52, 0.07);
     --focus: #16597a;
     --serif: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif;
     --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
@@ -220,14 +217,12 @@ def generate_html_report(
     --ink: #efebe3;
     --ink-2: #c5beb1;
     --muted: #989083;
+    --bar-ink: #c9c2b5;
     --oxblood: #f06a5b;
-    --oxblood-tint: rgba(240, 106, 91, 0.08);
+    --oxblood-tint: rgba(240, 106, 91, 0.075);
     --petrol: #64b5dc;
-    --petrol-tint: rgba(100, 181, 220, 0.10);
     --ochre: #e5a94c;
-    --ochre-tint: rgba(229, 169, 76, 0.10);
     --pine: #5ec492;
-    --pine-tint: rgba(94, 196, 146, 0.10);
     --focus: #64b5dc;
   }}
   * {{ box-sizing: border-box; }}
@@ -244,14 +239,10 @@ def generate_html_report(
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }}
-  .sr-only {{
-    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
-  }}
   .page {{
     max-width: 1320px;
     margin: 0 auto;
-    padding: 36px 28px 96px;
+    padding: 36px 28px 104px;
   }}
 
   /* Masthead */
@@ -263,7 +254,7 @@ def generate_html_report(
     gap: 16px;
     padding-bottom: 16px;
     border-bottom: 2px solid var(--rule-strong);
-    margin-bottom: 20px;
+    margin-bottom: 18px;
   }}
   .kicker {{
     font-family: var(--mono);
@@ -286,12 +277,7 @@ def generate_html_report(
     align-items: flex-end;
     gap: 8px;
   }}
-  .meta-line {{
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--muted);
-  }}
-  .btn-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+  .meta-line {{ font-family: var(--mono); font-size: 12px; color: var(--muted); }}
   .ctrl-btn {{
     background: transparent;
     border: 1px solid var(--rule);
@@ -304,13 +290,9 @@ def generate_html_report(
     letter-spacing: 0.04em;
     text-transform: uppercase;
   }}
-  .ctrl-btn:hover {{
-    border-color: var(--ink);
-    color: var(--ink);
-    background: var(--surface-alt);
-  }}
+  .ctrl-btn:hover {{ border-color: var(--ink); color: var(--ink); background: var(--surface-alt); }}
 
-  /* One-line How to Read strip */
+  /* One-line How to Read bar */
   .guide-strip {{
     display: flex;
     flex-wrap: wrap;
@@ -322,7 +304,7 @@ def generate_html_report(
     padding: 9px 14px;
     background: var(--surface-alt);
     border: 1px solid var(--rule);
-    margin-bottom: 22px;
+    margin-bottom: 20px;
   }}
   .legend-inline {{
     display: flex;
@@ -340,57 +322,69 @@ def generate_html_report(
     border-radius: 1px;
   }}
 
-  /* Executive Summary (uncluttered) */
+  /* Executive Insight Box — single dominant focal figure */
   .exec-box {{
     background: var(--surface);
     border: 1px solid var(--rule);
-    padding: 22px 24px;
+    padding: 20px 24px;
   }}
   .exec-top {{
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 18px;
+    align-items: center;
+    gap: 20px;
   }}
+  .exec-hero {{
+    display: flex;
+    align-items: baseline;
+    gap: 18px;
+    flex-wrap: wrap;
+    max-width: 800px;
+  }}
+  .hero-stat {{
+    font-family: var(--serif);
+    font-size: 40px;
+    line-height: 1;
+    color: var(--oxblood);
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }}
+  .exec-copy {{ flex: 1; min-width: 260px; }}
   .exec-primary {{
     margin: 0;
-    font-family: var(--serif);
-    font-size: 21px;
-    line-height: 1.38;
-    max-width: 760px;
-  }}
-  .exec-primary strong {{
-    font-weight: 700;
-    color: var(--oxblood);
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+    line-height: 1.35;
   }}
   .exec-sub {{
-    margin: 6px 0 0;
-    font-size: 13px;
-    color: var(--ink-2);
+    margin: 4px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
   }}
   .audit-badge {{
     display: inline-flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 4px;
-    text-decoration: none;
+    gap: 3px;
     color: inherit;
-    padding: 8px 12px;
+    padding: 9px 13px;
     border: 1px solid var(--rule);
     background: var(--surface-alt);
     border-radius: 3px;
     cursor: pointer;
     font-family: var(--mono);
+    text-align: right;
   }}
-  .audit-badge:hover {{ border-color: var(--ink); }}
-  .audit-badge .ab-top {{ font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }}
+  .audit-badge:hover {{ border-color: var(--ink); background: var(--surface-hover); }}
+  .audit-badge .ab-top {{ font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; }}
   .audit-badge .ab-sub {{ font-size: 11px; color: var(--muted); }}
   .conf-high {{ color: var(--pine); }}
   .conf-medium {{ color: var(--ochre); }}
   .conf-low {{ color: var(--oxblood); }}
 
-  /* Collapsible Calibration & Weights Detail */
+  /* Expandable Calibration Panel */
   details.cal-drawer {{
     margin-top: 16px;
     border-top: 1px solid var(--rule);
@@ -399,12 +393,13 @@ def generate_html_report(
   details.cal-drawer summary {{
     cursor: pointer;
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: 11px;
     text-transform: uppercase;
     letter-spacing: 0.06em;
-    color: var(--ink-2);
+    color: var(--muted);
     font-weight: 600;
   }}
+  details.cal-drawer summary:hover {{ color: var(--ink); }}
   .cal-body {{
     display: grid;
     grid-template-columns: 1.15fr 1fr;
@@ -414,7 +409,7 @@ def generate_html_report(
   }}
   .w-row {{
     display: grid;
-    grid-template-columns: 138px 1fr 122px;
+    grid-template-columns: 132px 1fr 122px;
     align-items: center;
     gap: 10px;
     margin: 7px 0;
@@ -423,29 +418,19 @@ def generate_html_report(
   .w-track {{ height: 7px; background: var(--surface-alt); overflow: hidden; }}
   .w-fill {{ height: 100%; }}
   .w-val {{
-    font-family: var(--mono);
-    font-size: 11.5px;
-    text-align: right;
-    color: var(--ink-2);
-    white-space: nowrap;
-  }}
-  .rho-pill {{
-    display: inline-block;
-    padding: 0 4px;
-    margin-left: 4px;
-    border-radius: 2px;
-    font-size: 10.5px;
+    font-family: var(--mono); font-size: 11.5px; text-align: right;
+    color: var(--ink-2); white-space: nowrap;
   }}
   .cal-notes {{ font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }}
 
-  /* Section Header (generous rhythm) */
+  /* Section Header — generous breathing room */
   .sec-bar {{
     display: flex;
     justify-content: space-between;
     align-items: baseline;
     flex-wrap: wrap;
     gap: 10px;
-    margin: 48px 0 18px;
+    margin: 56px 0 20px;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--rule);
   }}
@@ -465,7 +450,7 @@ def generate_html_report(
   }}
   .sec-note {{ font-size: 12.5px; color: var(--muted); }}
 
-  /* 01. Priority Ledger — Action-first equal-width columns */
+  /* 01. Priority Ledger — compact, action-led columns */
   .ledger-3 {{
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -473,12 +458,12 @@ def generate_html_report(
     border: 1px solid var(--rule);
   }}
   .ledger-item {{
-    padding: 22px 24px;
+    padding: 18px 20px 16px;
     cursor: pointer;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 16px;
+    gap: 14px;
     transition: background .12s;
   }}
   .ledger-item + .ledger-item {{ border-left: 1px solid var(--rule); }}
@@ -492,70 +477,67 @@ def generate_html_report(
   .diag-tag {{
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     font-family: var(--mono);
     font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.03em;
-    padding: 3px 8px;
+    letter-spacing: 0.02em;
+    padding: 2px 7px;
     border-radius: 2px;
     border: 1px solid currentColor;
   }}
-  .score-chip {{
+  .rank-muted {{
     font-family: var(--mono);
-    font-size: 12px;
-    font-weight: 700;
-    padding: 2px 7px;
-    border: 1px solid var(--rule);
-    background: var(--surface-alt);
-    border-radius: 2px;
+    font-size: 11.5px;
+    color: var(--muted);
     font-variant-numeric: tabular-nums;
   }}
   .li-file {{
     font-family: var(--mono);
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 700;
-    margin-top: 10px;
+    margin-top: 9px;
     word-break: break-all;
   }}
   .li-dir {{ font-family: var(--mono); font-size: 11px; color: var(--muted); }}
-  /* Action leads the card */
   .li-action-lead {{
-    margin-top: 12px;
-    font-size: 14px;
-    line-height: 1.5;
+    margin-top: 10px;
+    font-size: 13.5px;
+    line-height: 1.48;
     color: var(--ink);
-    font-weight: 500;
   }}
-  .li-metrics {{
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 8px 14px;
-    padding-top: 12px;
+  .li-statline {{
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    padding-top: 10px;
     border-top: 1px solid var(--rule);
-    font-size: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
   }}
-  .li-metrics span {{
-    color: var(--muted); display: block; font-size: 10px;
-    font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.05em;
-  }}
-  .li-metrics b {{ font-family: var(--mono); font-size: 12.5px; color: var(--ink); }}
+  .li-statline b {{ color: var(--ink-2); font-weight: 600; }}
   .li-foot {{
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 8px;
-    padding-top: 10px;
-    border-top: 1px solid var(--rule);
+    margin-top: 10px;
   }}
-  .link-hint {{ font-family: var(--mono); font-size: 11px; color: var(--petrol); font-weight: 600; }}
+  .link-subtle {{
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--petrol);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }}
   .copy-btn {{
     background: transparent;
     border: 1px solid var(--rule);
-    color: var(--ink-2);
+    color: var(--muted);
     font-family: var(--mono);
     font-size: 10.5px;
-    padding: 4px 8px;
+    padding: 3px 8px;
     border-radius: 2px;
     cursor: pointer;
   }}
@@ -565,7 +547,7 @@ def generate_html_report(
   .diag-grid {{
     display: grid;
     grid-template-columns: 1.2fr 1fr;
-    gap: 22px;
+    gap: 24px;
   }}
   .panel {{
     background: var(--surface);
@@ -581,7 +563,7 @@ def generate_html_report(
     grid-template-columns: 1fr auto;
     gap: 10px;
     align-items: center;
-    padding: 8px 0;
+    padding: 7px 0;
     border-bottom: 1px solid var(--rule);
     font-size: 12px;
   }}
@@ -594,7 +576,7 @@ def generate_html_report(
     display: flex; align-items: center; gap: 8px;
     font-family: var(--mono); font-size: 11.5px;
   }}
-  .bond-bar {{ width: 58px; height: 5px; background: var(--surface-alt); }}
+  .bond-bar {{ width: 62px; height: 6px; background: var(--surface-alt); }}
   .bond-bar > div {{ height: 100%; background: var(--pine); }}
 
   /* 03. Module Index Table */
@@ -626,16 +608,12 @@ def generate_html_report(
     padding: 6px 10px;
     font-family: var(--mono);
     font-size: 11px;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.02em;
     cursor: pointer;
     border-radius: 2px;
   }}
   .tab:hover {{ border-color: var(--ink); color: var(--ink); }}
-  .tab.active {{
-    background: var(--ink);
-    border-color: var(--ink);
-    color: var(--surface);
-  }}
+  .tab.active {{ background: var(--ink); border-color: var(--ink); color: var(--surface); }}
   .abbr-legend {{
     font-family: var(--mono);
     font-size: 11px;
@@ -649,11 +627,7 @@ def generate_html_report(
     max-height: 580px;
   }}
   table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-  th, td {{
-    text-align: left;
-    padding: 11px 12px;
-    border-bottom: 1px solid var(--rule);
-  }}
+  th, td {{ text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--rule); }}
   table.compact th, table.compact td {{ padding: 6px 10px; font-size: 12.5px; }}
   thead th {{
     position: sticky;
@@ -684,19 +658,19 @@ def generate_html_report(
     align-items: center;
     gap: 5px;
     background: transparent;
-    border: 1px solid var(--rule);
-    color: var(--ink);
+    border: 1px solid currentColor;
     padding: 2px 7px;
     border-radius: 2px;
     font-family: var(--mono);
     font-size: 11px;
+    font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
   }}
-  .diag-btn:hover {{ border-color: var(--ink); }}
+  .diag-btn:hover {{ background: var(--surface-alt); }}
   .score-inline {{ display: inline-flex; align-items: center; gap: 8px; }}
-  .sbar {{ width: 48px; height: 6px; background: var(--surface-alt); border: 1px solid var(--rule); }}
-  .sbar > div {{ height: 100%; }}
+  .sbar {{ width: 52px; height: 6px; background: var(--surface-alt); border: 1px solid var(--rule); }}
+  .sbar > div {{ height: 100%; background: var(--bar-ink); }}
   .tag-ess {{
     display: inline-block; font-family: var(--mono); font-size: 10px;
     text-transform: uppercase; letter-spacing: 0.06em; padding: 1px 5px;
@@ -711,7 +685,7 @@ def generate_html_report(
   }}
   .backdrop.open {{ opacity: 1; pointer-events: auto; }}
   .drawer {{
-    position: fixed; top: 0; right: 0; height: 100vh; width: min(490px, 94vw);
+    position: fixed; top: 0; right: 0; height: 100vh; width: min(500px, 94vw);
     background: var(--surface); border-left: 2px solid var(--rule-strong);
     padding: 26px 24px; transform: translateX(100%); transition: transform .2s ease;
     z-index: 100; overflow-y: auto;
@@ -722,6 +696,16 @@ def generate_html_report(
     color: var(--ink); width: 32px; height: 32px; cursor: pointer; font-family: var(--mono);
     font-size: 16px;
   }}
+  .equation-bar {{
+    font-family: var(--mono);
+    font-size: 11.5px;
+    background: var(--surface-alt);
+    border: 1px solid var(--rule);
+    padding: 8px 10px;
+    margin: 8px 0 12px;
+    color: var(--ink-2);
+    word-break: break-word;
+  }}
   .d-kv {{
     display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--rule);
     border-left: 1px solid var(--rule); margin: 16px 0;
@@ -730,7 +714,7 @@ def generate_html_report(
     padding: 10px 12px; border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule);
   }}
   .d-kv .k {{ font-family: var(--mono); font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }}
-  .d-kv .v {{ font-family: var(--mono); font-size: 15.5px; font-weight: 700; margin-top: 2px; }}
+  .d-kv .v {{ font-family: var(--mono); font-size: 15px; font-weight: 700; margin-top: 2px; }}
   .pm-row {{ margin: 11px 0; }}
   .pm-head {{ display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 4px; gap: 8px; }}
   .pm-track {{ height: 7px; background: var(--surface-alt); }}
@@ -762,14 +746,12 @@ def generate_html_report(
     </div>
     <div class="masthead-right">
       <div class="meta-line" id="headerMeta"></div>
-      <div class="btn-row">
-        <button class="ctrl-btn" id="themeBtn" type="button">Dark ink mode</button>
-      </div>
+      <button class="ctrl-btn" id="themeBtn" type="button">Dark mode</button>
     </div>
   </header>
 
   <div class="guide-strip" role="note" aria-label="How to read this report">
-    <span><strong>How to read:</strong> Scores (0–100) are calibrated against this repo's own history. Click any card, dot, or row to see exact point math.</span>
+    <span><strong>How to read:</strong> Scores (0–100) are calibrated against this repo's history. Click any card, dot, or row to inspect exact score math.</span>
     <div class="legend-inline" id="globalLegend"></div>
   </div>
 
@@ -777,13 +759,13 @@ def generate_html_report(
 
   <div class="sec-bar">
     <h2><span class="sec-num">01</span>Priority Ledger — Start Here</h2>
-    <span class="sec-note">Action-first recommendations for the top 3 modules</span>
+    <span class="sec-note">Top 3 actionable recommendations, ranked by repo-calibrated risk</span>
   </div>
   <section class="ledger-3" id="ledgerGrid" aria-label="Top priority hotspots"></section>
 
   <div class="sec-bar">
     <h2><span class="sec-num">02</span>Structural &amp; Temporal Diagnostics</h2>
-    <span class="sec-note">Where churn meets complexity, and which modules secretly move together</span>
+    <span class="sec-note">Where churn intersects complexity, and which modules move together</span>
   </div>
   <section class="diag-grid">
     <div class="panel">
@@ -793,7 +775,7 @@ def generate_html_report(
     </div>
     <div class="panel">
       <h3>Temporal Change-Coupling</h3>
-      <p class="p-sub">Hover or focus any node to isolate its coupled cluster and inspect labels without clutter.</p>
+      <p class="p-sub">Top hubs labeled by default; hover or focus any node to reveal its full coupled cluster.</p>
       <svg id="graphSvg" class="chart" viewBox="0 0 540 250" style="height:245px;" role="img" aria-label="Temporal coupling network graph"></svg>
       <div class="bond-list" id="bondList"></div>
     </div>
@@ -819,7 +801,7 @@ def generate_html_report(
         <tr>
           <th data-col="rank" title="Priority rank ordered by calibrated risk score">#</th>
           <th data-col="path" title="Relative source path inside the repository">Module</th>
-          <th data-col="driver" title="Dominant pain driver relative to this repository (click a badge in rows to filter)">Diagnosis</th>
+          <th data-col="driver" title="Dominant pain driver relative to this repo (click any badge to filter)">Diagnosis</th>
           <th class="num" data-col="score" title="0-100 risk score = weighted sum of 4 repo-calibrated pillar percentiles">Score</th>
           <th class="num" data-col="commits" title="Non-merge commits touching this file in the analysis window">Commits</th>
           <th class="num" data-col="fixes" title="Commits mentioning fix/bug/revert/regression (count and % of file commits)">Fixes</th>
@@ -850,13 +832,11 @@ const PILLARS = [
 ];
 const PILLAR_BY_KEY = Object.fromEntries(PILLARS.map(p => [p.key, p]));
 
+function safeGet(key) {{ try {{ return localStorage.getItem(key); }} catch {{ return null; }} }}
+function safeSet(key, val) {{ try {{ localStorage.setItem(key, val); }} catch {{ /* file:// restriction */ }} }}
+
 function cssColor(varName) {{
   return getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
-}}
-function scoreColorVar(score) {{
-  if (score >= 80) return "--oxblood";
-  if (score >= 60) return "--ochre";
-  return "--petrol";
 }}
 function splitPath(fullPath) {{
   const idx = fullPath.lastIndexOf("/");
@@ -883,48 +863,52 @@ async function copyText(text, btn) {{
   setTimeout(() => {{ btn.textContent = orig; }}, 1400);
 }}
 
-// Header & Persistent Legend
+// Header & Legend
 const c = DATA.calibration;
 document.getElementById("headerMeta").textContent =
   `v${{DATA.version}} / ${{DATA.totalCommits.toLocaleString()}} commits / ${{DATA.files.length}} modules / ${{DATA.elapsedMs}} ms`;
 
 document.getElementById("globalLegend").innerHTML = PILLARS.map(p =>
-  `<span><span class="swatch" style="background:var(${{p.cssVar}})"></span>${{p.short}}</span>`
+  `<span style="color:var(${{p.cssVar}});font-weight:600">${{p.icon}} ${{p.short}}</span>`
 ).join("");
 
-// Executive Summary + Collapsible Calibration
+// Executive Insight Box (one hero figure, clean secondary context)
 const domKey = Object.keys(c.weights).sort((a, b) => c.weights[b] - c.weights[a])[0];
-const primaryHeadline = c.confidence === "low"
-  ? `Small history sample (N=${{c.sampleSize}}) — using conservative weights to avoid overfitting.`
-  : `Usury's top 20% captured <strong>${{c.top20Capture}}% of future bug fixes</strong> in historical backtesting.`;
-const secondaryLine = c.confidence === "low"
-  ? `Out-of-sample rank correlation ρ=${{c.backtestRho >= 0 ? "+" : ""}}${{c.backtestRho.toFixed(2)}}. Dominant signal so far: ${{PILLAR_BY_KEY[domKey].short}}.`
-  : `Compared to ${{c.astOnlyCapture}}% for static AST alone. Dominant cost driver in this repository: <strong>${{PILLAR_BY_KEY[domKey].short}}</strong> (${{c.weights[domKey]}}% weight).`;
+const heroNum = c.confidence === "low" ? `N=${{c.sampleSize}}` : `${{c.top20Capture}}%`;
+const heroPrimary = c.confidence === "low"
+  ? "Small history sample — using conservative prior weights to avoid overfitting."
+  : "of future bug fixes were captured by Usury's top 20% in historical backtesting.";
+const heroSecondary = c.confidence === "low"
+  ? `Backtest ρ=${{c.backtestRho >= 0 ? "+" : ""}}${{c.backtestRho.toFixed(2)}} · Dominant signal so far: ${{PILLAR_BY_KEY[domKey].short}}.`
+  : `Static AST alone captured ${{c.astOnlyCapture}}% · Dominant pain driver here: ${{PILLAR_BY_KEY[domKey].short}} (${{c.weights[domKey]}}% weight).`;
 
 const weightsRows = PILLARS.map(p => {{
   const rho = c.rhos[p.key];
-  const rhoTint = rho >= 0.6 ? `var(${{p.cssVar}})` : (rho >= 0.3 ? "var(--ink-2)" : "var(--muted)");
+  const rhoColor = rho >= 0.6 ? `var(${{p.cssVar}})` : (rho >= 0.3 ? "var(--ink-2)" : "var(--muted)");
   return `
     <div class="w-row">
-      <span><span class="swatch" style="background:var(${{p.cssVar}})"></span>${{p.short}}</span>
+      <span style="color:var(${{p.cssVar}});font-weight:600">${{p.icon}} ${{p.short}}</span>
       <div class="w-track"><div class="w-fill" style="width:${{c.weights[p.key]}}%;background:var(${{p.cssVar}})"></div></div>
-      <span class="w-val"><b>${{c.weights[p.key]}}%</b> <span class="rho-pill" style="color:${{rhoTint}}">ρ=${{rho >= 0 ? "+" : ""}}${{rho.toFixed(2)}}</span></span>
+      <span class="w-val"><b>${{c.weights[p.key]}}%</b> <span style="color:${{rhoColor}};margin-left:4px">ρ=${{rho >= 0 ? "+" : ""}}${{rho.toFixed(2)}}</span></span>
     </div>`;
 }}).join("");
 
 document.getElementById("execBox").innerHTML = `
   <div class="exec-top">
-    <div>
-      <p class="exec-primary">${{primaryHeadline}}</p>
-      <p class="exec-sub">${{secondaryLine}}</p>
+    <div class="exec-hero">
+      <div class="hero-stat">${{heroNum}}</div>
+      <div class="exec-copy">
+        <p class="exec-primary">${{heroPrimary}}</p>
+        <p class="exec-sub">${{heroSecondary}}</p>
+      </div>
     </div>
-    <button type="button" class="audit-badge" id="auditJumpBtn" aria-label="Toggle calibration details">
-      <span class="ab-top conf-${{c.confidence}}">Self-Audit: ${{c.confidence}} confidence</span>
+    <button type="button" class="audit-badge" id="auditJumpBtn" aria-expanded="false" aria-controls="calDrawer">
+      <span class="ab-top conf-${{c.confidence}}">Self-Audit: ${{c.confidence}} confidence &#9662;</span>
       <span class="ab-sub">T1&rarr;T2 ρ=${{c.backtestRho >= 0 ? "+" : ""}}${{c.backtestRho.toFixed(2)}} &middot; N=${{c.sampleSize}} files</span>
     </button>
   </div>
   <details class="cal-drawer" id="calDrawer">
-    <summary>Calibration weights &amp; leak-free T1 &rarr; T2 methodology</summary>
+    <summary>Calibration weights &amp; leak-free T1 &rarr; T2 backtest</summary>
     <div class="cal-body">
       <div>
         <div class="kicker" style="margin-bottom:8px;">Learned 4-Pillar Weights (Repo-Specific)</div>
@@ -933,27 +917,32 @@ document.getElementById("execBox").innerHTML = `
       <div class="cal-notes">
         <div class="kicker" style="margin-bottom:6px;">How this was verified</div>
         History was split chronologically into <b>T1 (${{c.t1Commits}} commits)</b> and <b>T2 (${{c.t2Commits}} commits)</b> across <b>N=${{c.sampleSize}}</b> production files (${{c.t2Fixes}} real fixes in T2${{c.prEnriched ? " + GitHub PR review friction" : ""}}).
-        AST snapshots at the exact T1/T2 boundary were extracted via <code>git cat-file --batch</code> with zero future leakage.
+        AST snapshots at the exact T1/T2 boundary were read via <code>git cat-file --batch</code> (zero future leakage).
         Empirical weights were blended toward a conservative prior using shrinkage <b>λ=${{c.shrinkageLambda}}</b>.
       </div>
     </div>
   </details>
 `;
-document.getElementById("auditJumpBtn").addEventListener("click", () => {{
-  const d = document.getElementById("calDrawer");
-  d.open = !d.open;
+const calDrawer = document.getElementById("calDrawer");
+const auditBtn = document.getElementById("auditJumpBtn");
+auditBtn.addEventListener("click", () => {{
+  calDrawer.open = !calDrawer.open;
+  auditBtn.setAttribute("aria-expanded", calDrawer.open ? "true" : "false");
+}});
+calDrawer.addEventListener("toggle", () => {{
+  auditBtn.setAttribute("aria-expanded", calDrawer.open ? "true" : "false");
 }});
 
-// Inspector Drawer (with exact 4-pillar score math)
+// Inspector Drawer (with explicit additive score equation)
 const drawer = document.getElementById("drawer");
 const backdrop = document.getElementById("backdrop");
 let lastFocus = null;
 
 function openDrawer(f) {{
   lastFocus = document.activeElement;
-  const scVar = scoreColorVar(f.score);
   const pMeta = PILLAR_BY_KEY[f.driver];
 
+  const terms = PILLARS.map(p => `${{f.contributions[p.key].toFixed(1)}}`).join(" + ");
   const contribRows = PILLARS.map(p => {{
     const pct = Math.round(f.pillars[p.key]);
     const pts = f.contributions[p.key].toFixed(1);
@@ -961,7 +950,7 @@ function openDrawer(f) {{
     return `
       <div class="pm-row">
         <div class="pm-head">
-          <span><span class="swatch" style="background:var(${{p.cssVar}})"></span>${{p.short}} <span style="color:var(--muted);font-family:var(--mono);font-size:11px">(p${{pct}} &times; ${{w}}%)</span></span>
+          <span><span style="color:var(${{p.cssVar}});font-weight:700">${{p.icon}} ${{p.short}}</span> <span style="color:var(--muted);font-family:var(--mono);font-size:11px">(p${{pct}} &times; ${{w}}%)</span></span>
           <b style="font-family:var(--mono)">+${{pts}} pts</b>
         </div>
         <div class="pm-track"><div class="pm-fill" style="width:${{pct}}%;background:var(${{p.cssVar}})"></div></div>
@@ -981,12 +970,12 @@ function openDrawer(f) {{
     <h3 style="margin:6px 0 8px;font-family:var(--mono);font-size:14.5px;word-break:break-all;">${{f.path}}</h3>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
       <span class="diag-tag" style="color:var(${{pMeta.cssVar}})">${{pMeta.icon}} ${{f.diagnosis}}</span>
-      <span class="score-chip" style="color:var(${{scVar}})">Score ${{f.score}} / 100</span>
+      <span class="rank-muted">Score <b style="color:var(--ink)">${{f.score}}</b> / 100</span>
     </div>
     <div style="background:var(--surface-alt);border-left:3px solid var(${{pMeta.cssVar}});padding:12px 14px;font-size:13px;color:var(--ink);">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
         <span class="kicker" style="color:var(--ink)">Recommended Action</span>
-        <button type="button" class="copy-btn" id="drawerCopyBtn">Copy recommendation</button>
+        <button type="button" class="copy-btn" id="drawerCopyBtn">Copy action</button>
       </div>
       ${{f.action}}
     </div>
@@ -998,7 +987,8 @@ function openDrawer(f) {{
       <div><div class="k">Distinct Authors</div><div class="v">${{f.authors}}</div></div>
       <div><div class="k">SLOC / Nesting</div><div class="v">${{f.sloc}} <span style="font-size:11.5px;color:var(--muted)">(d${{f.maxNesting}})</span></div></div>
     </div>
-    <div class="kicker" style="margin:18px 0 6px;">Exact Score Contribution (No Black Box)</div>
+    <div class="kicker" style="margin:18px 0 4px;">Exact Score Contribution (No Black Box)</div>
+    <div class="equation-bar">Score = ${{terms}} = <b>${{f.score}}</b> / 100</div>
     ${{contribRows}}
     <div class="kicker" style="margin:20px 0 6px;">Co-Changing Partners</div>
     <div>${{partnersHtml}}</div>
@@ -1024,12 +1014,11 @@ document.getElementById("drawerClose").addEventListener("click", closeDrawer);
 backdrop.addEventListener("click", closeDrawer);
 document.addEventListener("keydown", e => {{ if (e.key === "Escape") closeDrawer(); }});
 
-// 01. Priority Ledger (Action-first equal-width cards)
+// 01. Priority Ledger — compact, action-first cards
 const ledger = document.getElementById("ledgerGrid");
 DATA.files.slice(0, 3).forEach(f => {{
   const sp = splitPath(f.path);
   const pMeta = PILLAR_BY_KEY[f.driver];
-  const scVar = scoreColorVar(f.score);
   const el = document.createElement("article");
   el.className = "ledger-item";
   el.tabIndex = 0;
@@ -1039,22 +1028,22 @@ DATA.files.slice(0, 3).forEach(f => {{
     <div>
       <div class="li-meta">
         <span class="diag-tag" style="color:var(${{pMeta.cssVar}})">${{pMeta.icon}} ${{f.diagnosis}}</span>
-        <span class="score-chip" style="color:var(${{scVar}})">#${{f.rank}} &middot; ${{Math.round(f.score)}}</span>
+        <span class="rank-muted">#${{f.rank}} &middot; score ${{Math.round(f.score)}}</span>
       </div>
       <div class="li-file">${{sp.name}}${{f.essential ? '<span class="tag-ess">essential</span>' : ''}}</div>
       <div class="li-dir">${{sp.dir}}</div>
       <div class="li-action-lead">${{f.action}}</div>
     </div>
     <div>
-      <div class="li-metrics">
-        <div><span>Fixes</span><b>${{f.fixes}} (${{f.fixRatio}}%)</b></div>
-        <div><span>14d Rework</span><b>${{f.reworkRate}}%</b></div>
-        <div><span>Worst Fn</span><b>${{f.maxFnCog}} cog</b></div>
-        <div><span>Co-changes</span><b>${{f.cochanges}}</b></div>
+      <div class="li-statline">
+        <span><b>${{f.fixes}}</b> fixes (${{f.fixRatio}}%)</span>
+        <span><b>${{f.reworkRate}}%</b> rework</span>
+        <span>fn <b>${{f.maxFnCog}}</b></span>
+        <span><b>${{f.cochanges}}</b> co-chg</span>
       </div>
       <div class="li-foot">
-        <span class="link-hint">Inspect 4-pillar math &rarr;</span>
-        <button type="button" class="copy-btn">Copy action</button>
+        <span class="link-subtle">Inspect math &rarr;</span>
+        <button type="button" class="copy-btn">Copy</button>
       </div>
     </div>
   `;
@@ -1071,7 +1060,7 @@ DATA.files.slice(0, 3).forEach(f => {{
   ledger.appendChild(el);
 }});
 
-// 02. Charts (re-rendered on theme switch)
+// 02. Charts
 function renderCharts() {{
   const ink = cssColor("--ink");
   const muted = cssColor("--muted");
@@ -1142,7 +1131,7 @@ function renderCharts() {{
       const anchor = cx > W - 125 ? "end" : "start";
       const dx = cx > W - 125 ? -10 : 10;
       const dy = idx % 2 === 0 ? -9 : 14;
-      parts.push(`<text x="${{(cx + dx).toFixed(1)}}" y="${{(cy + dy).toFixed(1)}}" fill="${{ink}}" font-family="ui-monospace,monospace" font-size="10" font-weight="600" text-anchor="${{anchor}}" style="pointer-events:none">${{splitPath(f.path).name}}</text>`);
+      parts.push(`<text x="${{(cx + dx).toFixed(1)}}" y="${{(cy + dy).toFixed(1)}}" fill="${{ink}}" stroke="${{surface}}" stroke-width="3" paint-order="stroke" font-family="ui-monospace,monospace" font-size="10" font-weight="600" text-anchor="${{anchor}}" style="pointer-events:none">${{splitPath(f.path).name}}</text>`);
     }});
 
     svg.innerHTML = parts.join("");
@@ -1162,7 +1151,8 @@ function renderCharts() {{
     }});
   }}
 
-  // Coupling Graph with clean hover/focus-revealed labels (prevents overlap)
+  // Coupling Graph: label only Top 3 hubs by default to guarantee zero overlap;
+  // reveal full cluster labels with clean paper halo on hover/focus.
   const gsvg = document.getElementById("graphSvg");
   const bondList = document.getElementById("bondList");
   const pairs = DATA.pairs.slice(0, 12);
@@ -1180,21 +1170,20 @@ function renderCharts() {{
   const activeSet = new Set(nodes);
   const visPairs = pairs.filter(p => activeSet.has(p.a) && activeSet.has(p.b));
 
-  // Deterministic force-relaxed layout starting from ellipse to reduce edge crossings
   const cx = 270, cy = 125;
   const pos = {{}};
   nodes.forEach((n, i) => {{
     const ang = (2 * Math.PI * i) / nodes.length - Math.PI / 2;
-    pos[n] = {{ x: cx + 160 * Math.cos(ang), y: cy + 82 * Math.sin(ang), short: splitPath(n).name }};
+    pos[n] = {{ x: cx + 165 * Math.cos(ang), y: cy + 84 * Math.sin(ang), short: splitPath(n).name }};
   }});
-  for (let iter = 0; iter < 35; iter++) {{
+  for (let iter = 0; iter < 40; iter++) {{
     for (let i = 0; i < nodes.length; i++) {{
       for (let j = i + 1; j < nodes.length; j++) {{
         const a = pos[nodes[i]], b = pos[nodes[j]];
         const dx = b.x - a.x, dy = b.y - a.y;
         const d = Math.hypot(dx, dy) || 1;
-        if (d < 86) {{
-          const push = (86 - d) * 0.12;
+        if (d < 92) {{
+          const push = (92 - d) * 0.13;
           const ux = dx / d, uy = dy / d;
           a.x -= ux * push; a.y -= uy * push;
           b.x += ux * push; b.y += uy * push;
@@ -1205,36 +1194,36 @@ function renderCharts() {{
       const a = pos[p.a], b = pos[p.b];
       const dx = b.x - a.x, dy = b.y - a.y;
       const d = Math.hypot(dx, dy) || 1;
-      if (d > 145) {{
-        const pull = (d - 145) * 0.04;
+      if (d > 150) {{
+        const pull = (d - 150) * 0.04;
         const ux = dx / d, uy = dy / d;
         a.x += ux * pull; a.y += uy * pull;
         b.x -= ux * pull; b.y -= uy * pull;
       }}
     }});
     nodes.forEach(n => {{
-      pos[n].x = Math.max(75, Math.min(465, pos[n].x));
+      pos[n].x = Math.max(76, Math.min(464, pos[n].x));
       pos[n].y = Math.max(30, Math.min(220, pos[n].y));
     }});
   }}
 
   const maxCo = Math.max(...visPairs.map(p => p.coChanges), 1);
-  const topFourNodes = new Set(nodes.slice(0, 4));
+  const topHubNodes = new Set(nodes.slice(0, 3));
   let gparts = [];
   visPairs.forEach((p, idx) => {{
     const a = pos[p.a], b = pos[p.b];
-    const w = 1.3 + 3.8 * (p.coChanges / maxCo);
+    const w = 1.3 + 4.0 * (p.coChanges / maxCo);
     gparts.push(`<line class="edge" data-a="${{p.a}}" data-b="${{p.b}}" data-pidx="${{idx}}" x1="${{a.x.toFixed(1)}}" y1="${{a.y.toFixed(1)}}" x2="${{b.x.toFixed(1)}}" y2="${{b.y.toFixed(1)}}" stroke="${{pine}}" stroke-opacity="0.48" stroke-width="${{w.toFixed(1)}}" style="cursor:pointer;transition:opacity .12s"/>`);
   }});
   nodes.forEach(n => {{
     const p = pos[n];
-    const r = topFourNodes.has(n) ? 6.5 : 5;
-    gparts.push(`<circle class="gnode" tabindex="0" role="button" aria-label="Coupled module ${{n}}" data-node="${{n}}" cx="${{p.x.toFixed(1)}}" cy="${{p.y.toFixed(1)}}" r="${{r}}" fill="${{petrol}}" stroke="${{surface}}" stroke-width="1.5" style="cursor:pointer;transition:opacity .12s"/>`);
+    const isHub = topHubNodes.has(n);
+    gparts.push(`<circle class="gnode" tabindex="0" role="button" aria-label="Coupled module ${{n}}" data-node="${{n}}" cx="${{p.x.toFixed(1)}}" cy="${{p.y.toFixed(1)}}" r="${{isHub ? 6.5 : 5}}" fill="${{isHub ? pine : petrol}}" stroke="${{surface}}" stroke-width="1.5" style="cursor:pointer;transition:opacity .12s"/>`);
     const anchor = p.x < cx - 20 ? "end" : (p.x > cx + 20 ? "start" : "middle");
     const dx = p.x < cx - 20 ? -10 : (p.x > cx + 20 ? 10 : 0);
     const dy = p.y < 52 ? -10 : (p.y > 195 ? 16 : 4);
-    const defaultOpacity = topFourNodes.has(n) ? "1" : "0.55";
-    gparts.push(`<text class="glabel" data-node="${{n}}" data-base-op="${{defaultOpacity}}" x="${{(p.x + dx).toFixed(1)}}" y="${{(p.y + dy).toFixed(1)}}" fill="${{ink}}" opacity="${{defaultOpacity}}" font-family="ui-monospace,monospace" font-size="10" font-weight="${{topFourNodes.has(n) ? "700" : "400"}}" text-anchor="${{anchor}}" style="pointer-events:none;transition:opacity .12s">${{p.short}}</text>`);
+    const baseOp = isHub ? "1" : "0";
+    gparts.push(`<text class="glabel" data-node="${{n}}" data-base-op="${{baseOp}}" x="${{(p.x + dx).toFixed(1)}}" y="${{(p.y + dy).toFixed(1)}}" fill="${{ink}}" stroke="${{surface}}" stroke-width="3" paint-order="stroke" opacity="${{baseOp}}" font-family="ui-monospace,monospace" font-size="10" font-weight="${{isHub ? "700" : "500"}}" text-anchor="${{anchor}}" style="pointer-events:none;transition:opacity .12s">${{p.short}}</text>`);
   }});
   gsvg.innerHTML = gparts.join("");
 
@@ -1251,7 +1240,7 @@ function renderCharts() {{
       if (hit) {{ conn.add(e.dataset.a); conn.add(e.dataset.b); }}
     }});
     gnodes.forEach(n => {{ n.style.opacity = conn.has(n.dataset.node) ? "1" : "0.18"; }});
-    glabels.forEach(l => {{ l.style.opacity = conn.has(l.dataset.node) ? "1" : "0.08"; }});
+    glabels.forEach(l => {{ l.style.opacity = conn.has(l.dataset.node) ? "1" : "0"; }});
   }}
   function clearCluster() {{
     edges.forEach(e => {{ e.style.opacity = "0.48"; }});
@@ -1281,32 +1270,43 @@ function renderCharts() {{
 
   bondList.innerHTML = DATA.pairs.slice(0, 6).map(p => {{
     const maxConf = Math.max(p.pBA, p.pAB);
+    const strong = maxConf >= 50;
     return `
       <div class="bond-row">
-        <div class="bond-files" title="${{p.a}} <-> ${{p.b}}">${{splitPath(p.a).name}} &harr; ${{splitPath(p.b).name}} <span style="color:var(--muted)">(${{p.coChanges}}x)</span></div>
+        <div class="bond-files" title="${{p.a}} <-> ${{p.b}}" style="font-weight:${{strong ? "700" : "400"}}">${{splitPath(p.a).name}} &harr; ${{splitPath(p.b).name}} <span style="color:var(--muted);font-weight:400">(${{p.coChanges}}x)</span></div>
         <div class="bond-right">
-          <div class="bond-bar"><div style="width:${{maxConf}}%"></div></div>
-          <b style="color:var(--pine);min-width:34px;text-align:right">${{maxConf.toFixed(0)}}%</b>
+          <div class="bond-bar"><div style="width:${{maxConf}}%;opacity:${{strong ? "1" : "0.65"}}"></div></div>
+          <b style="color:${{strong ? "var(--pine)" : "var(--ink-2)"}};min-width:34px;text-align:right">${{maxConf.toFixed(0)}}%</b>
         </div>
       </div>`;
   }}).join("");
 }}
 
-// Theme & Density toggles
+// Theme & Density toggles (with localStorage persistence)
 const themeBtn = document.getElementById("themeBtn");
+function applyTheme(mode) {{
+  document.documentElement.setAttribute("data-theme", mode);
+  themeBtn.textContent = mode === "light" ? "Dark mode" : "Light mode";
+  safeSet("usury_theme", mode);
+}}
+const savedTheme = safeGet("usury_theme");
+if (savedTheme === "dark" || savedTheme === "light") applyTheme(savedTheme);
 themeBtn.addEventListener("click", () => {{
-  const root = document.documentElement;
-  const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
-  root.setAttribute("data-theme", next);
-  themeBtn.textContent = next === "light" ? "Dark ink mode" : "Paper light mode";
+  const cur = document.documentElement.getAttribute("data-theme");
+  applyTheme(cur === "light" ? "dark" : "light");
   renderCharts();
 }});
 
 const densityBtn = document.getElementById("densityBtn");
+const modTable = document.getElementById("moduleTable");
+function applyDensity(compact) {{
+  modTable.classList.toggle("compact", compact);
+  densityBtn.textContent = compact ? "Comfortable rows" : "Compact rows";
+  safeSet("usury_compact", compact ? "1" : "0");
+}}
+if (safeGet("usury_compact") === "1") applyDensity(true);
 densityBtn.addEventListener("click", () => {{
-  const tbl = document.getElementById("moduleTable");
-  const isCompact = tbl.classList.toggle("compact");
-  densityBtn.textContent = isCompact ? "Comfortable rows" : "Compact rows";
+  applyDensity(!modTable.classList.contains("compact"));
 }});
 
 // 03. Table + Quick Diagnosis Filters
@@ -1356,21 +1356,21 @@ function renderTable() {{
 
   const tbody = document.getElementById("tableBody");
   tbody.innerHTML = rows.map(f => {{
-    const scVar = scoreColorVar(f.score);
     const pMeta = PILLAR_BY_KEY[f.driver];
+    const numColor = f.score >= 85 ? "var(--oxblood)" : "var(--ink)";
     return `
       <tr tabindex="0" data-rank="${{f.rank}}" aria-label="Row #${{f.rank}} ${{f.path}}, ${{f.diagnosis}}, score ${{f.score}}">
         <td style="font-family:var(--mono);color:var(--muted)">${{String(f.rank).padStart(2, "0")}}</td>
         <td><code>${{f.path}}</code>${{f.essential ? '<span class="tag-ess">essential</span>' : ''}}</td>
         <td>
-          <button type="button" class="diag-btn" data-filter="${{f.driver}}" title="Filter table by ${{f.diagnosis}}">
-            <span class="swatch" style="background:var(${{pMeta.cssVar}});margin-right:2px"></span>${{f.diagnosis}}
+          <button type="button" class="diag-btn" data-filter="${{f.driver}}" style="color:var(${{pMeta.cssVar}})" title="Filter table by ${{f.diagnosis}}">
+            ${{pMeta.icon}} ${{f.diagnosis}}
           </button>
         </td>
         <td class="num">
           <span class="score-inline">
-            <span class="sbar"><div style="width:${{f.score}}%;background:var(${{scVar}})"></div></span>
-            <b style="color:var(${{scVar}});min-width:30px;">${{f.score}}</b>
+            <span class="sbar"><div style="width:${{f.score}}%"></div></span>
+            <b style="color:${{numColor}};min-width:30px;">${{f.score}}</b>
           </span>
         </td>
         <td class="num">${{f.commits}}</td>
