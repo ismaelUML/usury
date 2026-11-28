@@ -20,8 +20,8 @@ def _recommended_action(
     top_partner: tuple[str, float, int] | None,
 ) -> tuple[str, str]:
     """
-    Devuelve (diagnostico_corto, accion_sugerida) en lenguaje humano directo,
-    sin humo ni horas inventadas: basado solo en evidencia del propio archivo.
+    Devuelve (diagnostico_estandarizado, accion_concreta) en lenguaje directo,
+    basado unicamente en evidencia verificable del archivo.
     """
     f = item.snapshot
     p = item.dominant_pillar
@@ -39,30 +39,30 @@ def _recommended_action(
             return (
                 "Coupling hub",
                 (
-                    f"Frequently drags {partner_path} ({conf:.0f}% of commits, {co}x). "
-                    "Narrow the shared boundary to stop ripple edits."
+                    f"Narrow the boundary shared with {partner_path} — they changed together "
+                    f"in {conf:.0f}% of commits ({co}x)."
                 ),
             )
         return (
             "Coupling hub",
             (
-                f"{f.in_coupled_partners} other modules regularly change with this file "
-                f"({f.coupling_cochanges} co-changes). Stabilize its public contract."
+                f"Stabilize this module's public contract: {f.in_coupled_partners} other files "
+                f"regularly move with it ({f.coupling_cochanges} co-changes)."
             ),
         )
     if p == "social_friction":
         return (
             "Coordination hotspot",
             (
-                f"Touched by {f.authors} distinct authors with {f.early_rework_rate*100:.0f}% early rework. "
-                "Split responsibilities so parallel PRs stop colliding here."
+                f"Split responsibilities so parallel PRs stop colliding — touched by {f.authors} "
+                f"authors with {f.early_rework_rate*100:.0f}% early rework."
             ),
         )
     return (
         "High-churn hotspot",
         (
-            f"Changed in {f.commits} commits ({f.fix_commits} fixes, {f.early_rework_rate*100:.0f}% rework). "
-            "Add characterization tests around its hottest paths before refactoring."
+            f"Add characterization tests around the hottest paths before refactoring — "
+            f"{f.commits} commits, {f.fix_commits} fixes ({f.early_rework_rate*100:.0f}% rework)."
         ),
     )
 
@@ -78,9 +78,9 @@ def generate_html_report(
     output_path: Path,
 ) -> Path:
     """
-    Genera un reporte HTML autocontenido (cero CDNs, 100% offline) con estetica de
-    auditoria editorial / ledger suizo: papel calido + tinta oscura + cero gradientes
-    ni neon de dashboard generico, mas modo carbon oscuro opcional.
+    Genera un reporte HTML autocontenido (cero CDNs, 100% offline) con jerarquia
+    editorial clara, contraste AA en modo papel y modo carbon, contribucion exacta
+    por pilar (cero caja negra) y soporte de teclado/lectores de pantalla.
     """
     partners_by_file: dict[str, list[dict[str, object]]] = {}
     for pair in coupling_pairs:
@@ -111,6 +111,11 @@ def generate_html_report(
             else None
         )
         diagnosis, action = _recommended_action(item, top_p)
+        # Contribucion exacta en puntos (sobre 100) para que el score nunca sea caja negra
+        contributions = {
+            p: round(cal.weights[p] * item.pillar_percentiles[p] * 100, 1)
+            for p in PILLAR_NAMES
+        }
         files_payload.append(
             {
                 "rank": rank,
@@ -134,7 +139,8 @@ def generate_html_report(
                 "action": action,
                 "essential": config.is_essential(f.path),
                 "pillars": {p: round(item.pillar_percentiles[p] * 100, 1) for p in PILLAR_NAMES},
-                "partners": p_list[:5],
+                "contributions": contributions,
+                "partners": p_list[:6],
             }
         )
 
@@ -181,39 +187,48 @@ def generate_html_report(
 <title>Usury Ledger — {safe_title}</title>
 <style>
   :root {{
-    /* Warm paper & printer's ink — editorial audit aesthetic */
+    /* Editorial paper & high-contrast printer inks (WCAG AA on #fff and #f7f5f0) */
     --bg: #f7f5f0;
     --surface: #ffffff;
     --surface-alt: #f0ede6;
-    --rule: #dcd6ca;
+    --surface-hover: #ebe7de;
+    --rule: #d8d2c5;
     --rule-strong: #1c1a17;
-    --ink: #171512;
-    --ink-2: #46423a;
-    --muted: #767065;
-    --oxblood: #b63621;
-    --oxblood-tint: #f8e9e6;
-    --petrol: #235870;
-    --ochre: #9c6311;
-    --pine: #2a6349;
+    --ink: #161411;
+    --ink-2: #3d3932;
+    --muted: #666055;
+    --oxblood: #b42318;
+    --oxblood-tint: rgba(180, 35, 24, 0.055);
+    --petrol: #16597a;
+    --petrol-tint: rgba(22, 89, 122, 0.07);
+    --ochre: #9a5508;
+    --ochre-tint: rgba(154, 85, 8, 0.07);
+    --pine: #166534;
+    --pine-tint: rgba(22, 101, 52, 0.07);
+    --focus: #16597a;
     --serif: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif;
     --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
     --mono: "Cascadia Mono", "SFMono-Regular", Consolas, ui-monospace, monospace;
   }}
   [data-theme="dark"] {{
-    /* Warm carbon ink — never blue-tinted Tailwind slate */
     --bg: #141311;
     --surface: #1b1917;
     --surface-alt: #24211e;
-    --rule: #322e29;
+    --surface-hover: #2c2824;
+    --rule: #35302a;
     --rule-strong: #e8e3d9;
-    --ink: #ece8e0;
-    --ink-2: #bdb6aa;
-    --muted: #8c8578;
-    --oxblood: #df6550;
-    --oxblood-tint: #2c1c19;
-    --petrol: #67a3bf;
-    --ochre: #d89b44;
-    --pine: #5eb089;
+    --ink: #efebe3;
+    --ink-2: #c5beb1;
+    --muted: #989083;
+    --oxblood: #f06a5b;
+    --oxblood-tint: rgba(240, 106, 91, 0.08);
+    --petrol: #64b5dc;
+    --petrol-tint: rgba(100, 181, 220, 0.10);
+    --ochre: #e5a94c;
+    --ochre-tint: rgba(229, 169, 76, 0.10);
+    --pine: #5ec492;
+    --pine-tint: rgba(94, 196, 146, 0.10);
+    --focus: #64b5dc;
   }}
   * {{ box-sizing: border-box; }}
   body {{
@@ -225,8 +240,16 @@ def generate_html_report(
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
   }}
+  :focus-visible {{
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }}
+  .sr-only {{
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }}
   .page {{
-    max-width: 1240px;
+    max-width: 1320px;
     margin: 0 auto;
     padding: 36px 28px 96px;
   }}
@@ -238,14 +261,14 @@ def generate_html_report(
     justify-content: space-between;
     align-items: flex-end;
     gap: 16px;
-    padding-bottom: 18px;
+    padding-bottom: 16px;
     border-bottom: 2px solid var(--rule-strong);
-    margin-bottom: 26px;
+    margin-bottom: 20px;
   }}
   .kicker {{
     font-family: var(--mono);
     font-size: 11px;
-    letter-spacing: 0.12em;
+    letter-spacing: 0.11em;
     text-transform: uppercase;
     color: var(--muted);
   }}
@@ -253,7 +276,7 @@ def generate_html_report(
     margin: 4px 0 0;
     font-family: var(--serif);
     font-weight: 400;
-    font-size: 34px;
+    font-size: 32px;
     line-height: 1.1;
     letter-spacing: -0.02em;
   }}
@@ -268,7 +291,8 @@ def generate_html_report(
     font-size: 12px;
     color: var(--muted);
   }}
-  .toggle-btn {{
+  .btn-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+  .ctrl-btn {{
     background: transparent;
     border: 1px solid var(--rule);
     color: var(--ink-2);
@@ -280,19 +304,148 @@ def generate_html_report(
     letter-spacing: 0.04em;
     text-transform: uppercase;
   }}
-  .toggle-btn:hover {{
+  .ctrl-btn:hover {{
     border-color: var(--ink);
     color: var(--ink);
+    background: var(--surface-alt);
   }}
 
-  /* Section Header */
+  /* One-line How to Read strip */
+  .guide-strip {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    font-size: 12.5px;
+    color: var(--ink-2);
+    padding: 9px 14px;
+    background: var(--surface-alt);
+    border: 1px solid var(--rule);
+    margin-bottom: 22px;
+  }}
+  .legend-inline {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    font-family: var(--mono);
+    font-size: 11px;
+  }}
+  .swatch {{
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin-right: 6px;
+    vertical-align: -1px;
+    border-radius: 1px;
+  }}
+
+  /* Executive Summary (uncluttered) */
+  .exec-box {{
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    padding: 22px 24px;
+  }}
+  .exec-top {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 18px;
+  }}
+  .exec-primary {{
+    margin: 0;
+    font-family: var(--serif);
+    font-size: 21px;
+    line-height: 1.38;
+    max-width: 760px;
+  }}
+  .exec-primary strong {{
+    font-weight: 700;
+    color: var(--oxblood);
+  }}
+  .exec-sub {{
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: var(--ink-2);
+  }}
+  .audit-badge {{
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    text-decoration: none;
+    color: inherit;
+    padding: 8px 12px;
+    border: 1px solid var(--rule);
+    background: var(--surface-alt);
+    border-radius: 3px;
+    cursor: pointer;
+    font-family: var(--mono);
+  }}
+  .audit-badge:hover {{ border-color: var(--ink); }}
+  .audit-badge .ab-top {{ font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }}
+  .audit-badge .ab-sub {{ font-size: 11px; color: var(--muted); }}
+  .conf-high {{ color: var(--pine); }}
+  .conf-medium {{ color: var(--ochre); }}
+  .conf-low {{ color: var(--oxblood); }}
+
+  /* Collapsible Calibration & Weights Detail */
+  details.cal-drawer {{
+    margin-top: 16px;
+    border-top: 1px solid var(--rule);
+    padding-top: 12px;
+  }}
+  details.cal-drawer summary {{
+    cursor: pointer;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-2);
+    font-weight: 600;
+  }}
+  .cal-body {{
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 28px;
+    margin-top: 14px;
+    align-items: start;
+  }}
+  .w-row {{
+    display: grid;
+    grid-template-columns: 138px 1fr 122px;
+    align-items: center;
+    gap: 10px;
+    margin: 7px 0;
+    font-size: 12.5px;
+  }}
+  .w-track {{ height: 7px; background: var(--surface-alt); overflow: hidden; }}
+  .w-fill {{ height: 100%; }}
+  .w-val {{
+    font-family: var(--mono);
+    font-size: 11.5px;
+    text-align: right;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }}
+  .rho-pill {{
+    display: inline-block;
+    padding: 0 4px;
+    margin-left: 4px;
+    border-radius: 2px;
+    font-size: 10.5px;
+  }}
+  .cal-notes {{ font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }}
+
+  /* Section Header (generous rhythm) */
   .sec-bar {{
     display: flex;
     justify-content: space-between;
     align-items: baseline;
     flex-wrap: wrap;
     gap: 10px;
-    margin: 40px 0 16px;
+    margin: 48px 0 18px;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--rule);
   }}
@@ -300,7 +453,7 @@ def generate_html_report(
     margin: 0;
     font-family: var(--serif);
     font-weight: 400;
-    font-size: 21px;
+    font-size: 22px;
     letter-spacing: -0.01em;
   }}
   .sec-num {{
@@ -310,193 +463,119 @@ def generate_html_report(
     margin-right: 8px;
     letter-spacing: 0.08em;
   }}
-  .sec-note {{
-    font-size: 12.5px;
-    color: var(--muted);
-  }}
+  .sec-note {{ font-size: 12.5px; color: var(--muted); }}
 
-  /* 01. Self-Audit Strip */
-  .audit-grid {{
-    display: grid;
-    grid-template-columns: 1.5fr 1fr;
-    gap: 28px;
-    background: var(--surface);
-    border: 1px solid var(--rule);
-    padding: 22px 24px;
-  }}
-  .audit-lead {{
-    font-family: var(--serif);
-    font-size: 19px;
-    line-height: 1.42;
-    margin: 0 0 12px;
-    color: var(--ink);
-  }}
-  .audit-lead em {{
-    font-style: normal;
-    border-bottom: 2px solid var(--oxblood);
-    padding-bottom: 1px;
-  }}
-  .tag {{
-    display: inline-block;
-    font-family: var(--mono);
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    padding: 2px 7px;
-    border: 1px solid var(--rule);
-    color: var(--ink-2);
-    border-radius: 2px;
-  }}
-  .tag-high {{ border-color: var(--pine); color: var(--pine); }}
-  .tag-medium {{ border-color: var(--ochre); color: var(--ochre); }}
-  .tag-low {{ border-color: var(--oxblood); color: var(--oxblood); }}
-  .tag-ess {{ border-color: var(--petrol); color: var(--petrol); margin-left: 6px; }}
-
-  .weights-col {{
-    border-left: 1px solid var(--rule);
-    padding-left: 24px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-  }}
-  .w-row {{
-    display: grid;
-    grid-template-columns: 122px 1fr 78px;
-    align-items: center;
-    gap: 10px;
-    margin: 5px 0;
-    font-size: 12.5px;
-  }}
-  .w-track {{
-    height: 7px;
-    background: var(--surface-alt);
-    overflow: hidden;
-  }}
-  .w-fill {{ height: 100%; }}
-  .w-val {{
-    font-family: var(--mono);
-    font-size: 11.5px;
-    text-align: right;
-    color: var(--ink-2);
-  }}
-  details.method {{
-    margin-top: 12px;
-    font-size: 12.5px;
-    color: var(--muted);
-  }}
-  details.method summary {{
-    cursor: pointer;
-    font-family: var(--mono);
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--ink-2);
-  }}
-  details.method p {{ margin: 8px 0 0; }}
-
-  /* 02. Priority Ledger (3 editorial columns separated by hairlines) */
+  /* 01. Priority Ledger — Action-first equal-width columns */
   .ledger-3 {{
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     background: var(--surface);
     border: 1px solid var(--rule);
   }}
   .ledger-item {{
-    padding: 20px 22px;
+    padding: 22px 24px;
     cursor: pointer;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 14px;
+    gap: 16px;
     transition: background .12s;
   }}
-  .ledger-item + .ledger-item {{
-    border-left: 1px solid var(--rule);
-  }}
-  .ledger-item:hover {{
-    background: var(--surface-alt);
-  }}
-  .li-head {{
+  .ledger-item + .ledger-item {{ border-left: 1px solid var(--rule); }}
+  .ledger-item:hover {{ background: var(--surface-hover); }}
+  .li-meta {{
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
+    align-items: center;
+    gap: 8px;
   }}
-  .li-score {{
+  .diag-tag {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-family: var(--mono);
-    font-size: 26px;
+    font-size: 11px;
     font-weight: 700;
-    line-height: 1;
+    letter-spacing: 0.03em;
+    padding: 3px 8px;
+    border-radius: 2px;
+    border: 1px solid currentColor;
+  }}
+  .score-chip {{
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border: 1px solid var(--rule);
+    background: var(--surface-alt);
+    border-radius: 2px;
     font-variant-numeric: tabular-nums;
   }}
   .li-file {{
     font-family: var(--mono);
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 700;
-    margin-top: 6px;
+    margin-top: 10px;
     word-break: break-all;
   }}
-  .li-dir {{
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
+  .li-dir {{ font-family: var(--mono); font-size: 11px; color: var(--muted); }}
+  /* Action leads the card */
+  .li-action-lead {{
+    margin-top: 12px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink);
+    font-weight: 500;
   }}
   .li-metrics {{
     display: grid;
     grid-template-columns: repeat(2, 1fr);
-    gap: 8px 12px;
-    padding: 10px 0;
+    gap: 8px 14px;
+    padding-top: 12px;
     border-top: 1px solid var(--rule);
-    border-bottom: 1px solid var(--rule);
     font-size: 12px;
   }}
-  .li-metrics span {{ color: var(--muted); display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; }}
-  .li-metrics b {{ font-family: var(--mono); font-size: 13px; color: var(--ink); }}
-  .li-action {{
-    font-size: 12.5px;
-    color: var(--ink-2);
-    line-height: 1.5;
+  .li-metrics span {{
+    color: var(--muted); display: block; font-size: 10px;
+    font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.05em;
   }}
-  .li-action strong {{
-    display: block;
+  .li-metrics b {{ font-family: var(--mono); font-size: 12.5px; color: var(--ink); }}
+  .li-foot {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--rule);
+  }}
+  .link-hint {{ font-family: var(--mono); font-size: 11px; color: var(--petrol); font-weight: 600; }}
+  .copy-btn {{
+    background: transparent;
+    border: 1px solid var(--rule);
+    color: var(--ink-2);
     font-family: var(--mono);
     font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.07em;
-    color: var(--ink);
-    margin-bottom: 3px;
+    padding: 4px 8px;
+    border-radius: 2px;
+    cursor: pointer;
   }}
+  .copy-btn:hover {{ border-color: var(--ink); color: var(--ink); background: var(--surface); }}
 
-  /* 03. Diagnostics */
+  /* 02. Diagnostics */
   .diag-grid {{
     display: grid;
-    grid-template-columns: 1.25fr 1fr;
-    gap: 20px;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 22px;
   }}
   .panel {{
     background: var(--surface);
     border: 1px solid var(--rule);
-    padding: 20px 22px;
+    padding: 22px 24px;
   }}
-  .panel h3 {{
-    margin: 0 0 3px;
-    font-size: 15px;
-    font-weight: 700;
-  }}
-  .panel .p-sub {{
-    margin: 0 0 14px;
-    font-size: 12.5px;
-    color: var(--muted);
-  }}
-  svg.chart {{
-    width: 100%;
-    height: 360px;
-    display: block;
-  }}
-  .bond-list {{
-    margin-top: 12px;
-    border-top: 1px solid var(--rule);
-  }}
+  .panel h3 {{ margin: 0 0 4px; font-size: 15.5px; font-weight: 700; }}
+  .panel .p-sub {{ margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }}
+  svg.chart {{ width: 100%; height: 360px; display: block; }}
+  .bond-list {{ margin-top: 12px; border-top: 1px solid var(--rule); }}
   .bond-row {{
     display: grid;
     grid-template-columns: 1fr auto;
@@ -508,36 +587,28 @@ def generate_html_report(
   }}
   .bond-row:last-child {{ border-bottom: none; }}
   .bond-files {{
-    font-family: var(--mono);
-    font-size: 11.5px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-family: var(--mono); font-size: 11.5px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }}
   .bond-right {{
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-family: var(--mono);
-    font-size: 11.5px;
+    display: flex; align-items: center; gap: 8px;
+    font-family: var(--mono); font-size: 11.5px;
   }}
-  .bond-bar {{
-    width: 58px;
-    height: 5px;
-    background: var(--surface-alt);
-  }}
+  .bond-bar {{ width: 58px; height: 5px; background: var(--surface-alt); }}
   .bond-bar > div {{ height: 100%; background: var(--pine); }}
 
-  /* 04. Module Index Table */
+  /* 03. Module Index Table */
   .toolbar {{
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
+    align-items: center;
     gap: 12px;
-    margin-bottom: 14px;
+    margin-bottom: 10px;
   }}
+  .toolbar-left {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1; }}
   input.search {{
-    width: min(360px, 100%);
+    width: min(320px, 100%);
     background: var(--surface);
     border: 1px solid var(--rule);
     color: var(--ink);
@@ -555,68 +626,81 @@ def generate_html_report(
     padding: 6px 10px;
     font-family: var(--mono);
     font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.03em;
     cursor: pointer;
     border-radius: 2px;
   }}
+  .tab:hover {{ border-color: var(--ink); color: var(--ink); }}
   .tab.active {{
     background: var(--ink);
     border-color: var(--ink);
     color: var(--surface);
   }}
+  .abbr-legend {{
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }}
   .table-wrap {{
     background: var(--surface);
     border: 1px solid var(--rule);
-    overflow-x: auto;
+    overflow: auto;
+    max-height: 580px;
   }}
-  table {{
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
   th, td {{
     text-align: left;
-    padding: 10px 12px;
+    padding: 11px 12px;
     border-bottom: 1px solid var(--rule);
   }}
-  th {{
+  table.compact th, table.compact td {{ padding: 6px 10px; font-size: 12.5px; }}
+  thead th {{
+    position: sticky;
+    top: 0;
+    z-index: 2;
     font-family: var(--mono);
     font-size: 11px;
     text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--muted);
+    letter-spacing: 0.05em;
+    color: var(--ink-2);
     background: var(--surface-alt);
     cursor: pointer;
     user-select: none;
     white-space: nowrap;
+    border-bottom: 2px solid var(--rule);
   }}
-  th:hover {{ color: var(--ink); }}
+  thead th:hover {{ color: var(--ink); }}
   td.num, th.num {{
     text-align: right;
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
   }}
   tbody tr {{ cursor: pointer; }}
-  tbody tr:hover {{ background: var(--surface-alt); }}
+  tbody tr:hover {{ background: var(--surface-hover); }}
   tbody tr:last-child td {{ border-bottom: none; }}
-  .score-inline {{
+  .diag-btn {{
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
+    background: transparent;
+    border: 1px solid var(--rule);
+    color: var(--ink);
+    padding: 2px 7px;
+    border-radius: 2px;
+    font-family: var(--mono);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
   }}
-  .sbar {{
-    width: 44px;
-    height: 5px;
-    background: var(--surface-alt);
-  }}
+  .diag-btn:hover {{ border-color: var(--ink); }}
+  .score-inline {{ display: inline-flex; align-items: center; gap: 8px; }}
+  .sbar {{ width: 48px; height: 6px; background: var(--surface-alt); border: 1px solid var(--rule); }}
   .sbar > div {{ height: 100%; }}
-  .swatch {{
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    margin-right: 7px;
-    vertical-align: middle;
+  .tag-ess {{
+    display: inline-block; font-family: var(--mono); font-size: 10px;
+    text-transform: uppercase; letter-spacing: 0.06em; padding: 1px 5px;
+    border: 1px solid var(--petrol); color: var(--petrol); border-radius: 2px; margin-left: 6px;
   }}
   code {{ font-family: var(--mono); font-size: 12px; }}
 
@@ -627,7 +711,7 @@ def generate_html_report(
   }}
   .backdrop.open {{ opacity: 1; pointer-events: auto; }}
   .drawer {{
-    position: fixed; top: 0; right: 0; height: 100vh; width: min(460px, 92vw);
+    position: fixed; top: 0; right: 0; height: 100vh; width: min(490px, 94vw);
     background: var(--surface); border-left: 2px solid var(--rule-strong);
     padding: 26px 24px; transform: translateX(100%); transition: transform .2s ease;
     z-index: 100; overflow-y: auto;
@@ -635,7 +719,8 @@ def generate_html_report(
   .drawer.open {{ transform: translateX(0); }}
   .drawer-close {{
     float: right; background: transparent; border: 1px solid var(--rule);
-    color: var(--ink); width: 30px; height: 30px; cursor: pointer; font-family: var(--mono);
+    color: var(--ink); width: 32px; height: 32px; cursor: pointer; font-family: var(--mono);
+    font-size: 16px;
   }}
   .d-kv {{
     display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--rule);
@@ -645,29 +730,31 @@ def generate_html_report(
     padding: 10px 12px; border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule);
   }}
   .d-kv .k {{ font-family: var(--mono); font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }}
-  .d-kv .v {{ font-family: var(--mono); font-size: 16px; font-weight: 700; margin-top: 2px; }}
-  .pm-row {{ margin: 10px 0; }}
-  .pm-head {{ display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 4px; }}
-  .pm-track {{ height: 6px; background: var(--surface-alt); }}
+  .d-kv .v {{ font-family: var(--mono); font-size: 15.5px; font-weight: 700; margin-top: 2px; }}
+  .pm-row {{ margin: 11px 0; }}
+  .pm-head {{ display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 4px; gap: 8px; }}
+  .pm-track {{ height: 7px; background: var(--surface-alt); }}
   .pm-fill {{ height: 100%; }}
 
-  /* Tooltip */
+  /* Floating Tooltip */
   .tooltip {{
     position: fixed; pointer-events: none; background: var(--surface);
     border: 1px solid var(--rule-strong); color: var(--ink);
-    padding: 9px 11px; font-size: 12px; max-width: 330px;
+    padding: 9px 11px; font-size: 12px; max-width: 340px;
     opacity: 0; transition: opacity .08s; z-index: 120;
   }}
 
-  @media (max-width: 960px) {{
-    .audit-grid, .ledger-3, .diag-grid {{ grid-template-columns: 1fr; }}
-    .weights-col {{ border-left: none; border-top: 1px solid var(--rule); padding-left: 0; padding-top: 16px; }}
+  @media (prefers-reduced-motion: reduce) {{
+    *, *::before, *::after {{ transition: none !important; animation: none !important; }}
+  }}
+  @media (max-width: 1020px) {{
+    .cal-body, .ledger-3, .diag-grid {{ grid-template-columns: 1fr; }}
     .ledger-item + .ledger-item {{ border-left: none; border-top: 1px solid var(--rule); }}
   }}
 </style>
 </head>
 <body>
-<div class="page">
+<main class="page">
   <header class="masthead">
     <div>
       <div class="kicker">Usury Technical Debt Audit</div>
@@ -675,78 +762,91 @@ def generate_html_report(
     </div>
     <div class="masthead-right">
       <div class="meta-line" id="headerMeta"></div>
-      <button class="toggle-btn" id="themeBtn" type="button">Dark ink mode</button>
+      <div class="btn-row">
+        <button class="ctrl-btn" id="themeBtn" type="button">Dark ink mode</button>
+      </div>
     </div>
   </header>
 
-  <section class="audit-grid" id="auditSection"></section>
+  <div class="guide-strip" role="note" aria-label="How to read this report">
+    <span><strong>How to read:</strong> Scores (0–100) are calibrated against this repo's own history. Click any card, dot, or row to see exact point math.</span>
+    <div class="legend-inline" id="globalLegend"></div>
+  </div>
+
+  <section class="exec-box" id="execBox" aria-label="Executive calibration summary"></section>
 
   <div class="sec-bar">
     <h2><span class="sec-num">01</span>Priority Ledger — Start Here</h2>
-    <span class="sec-note">Click any entry to inspect its 4-pillar percentiles &amp; coupled partners</span>
+    <span class="sec-note">Action-first recommendations for the top 3 modules</span>
   </div>
-  <section class="ledger-3" id="ledgerGrid"></section>
+  <section class="ledger-3" id="ledgerGrid" aria-label="Top priority hotspots"></section>
 
   <div class="sec-bar">
     <h2><span class="sec-num">02</span>Structural &amp; Temporal Diagnostics</h2>
-    <span class="sec-note">Where churn intersects complexity, and which modules secretly move together</span>
+    <span class="sec-note">Where churn meets complexity, and which modules secretly move together</span>
   </div>
   <section class="diag-grid">
     <div class="panel">
       <h3>Risk Quadrants</h3>
-      <p class="p-sub">Churn (log scale) vs. peak function cognitive complexity. Dot radius scales with co-changes.</p>
-      <svg id="scatterSvg" class="chart" viewBox="0 0 640 360"></svg>
+      <p class="p-sub">Churn (log lines) vs. peak function cognitive complexity. Dot radius = co-change count.</p>
+      <svg id="scatterSvg" class="chart" viewBox="0 0 640 360" role="img" aria-label="Risk quadrants scatter plot"></svg>
     </div>
     <div class="panel">
       <h3>Temporal Change-Coupling</h3>
-      <p class="p-sub">Files that repeatedly change in the same commits. Hover a node to isolate its cluster.</p>
-      <svg id="graphSvg" class="chart" viewBox="0 0 540 245" style="height:240px;"></svg>
+      <p class="p-sub">Hover or focus any node to isolate its coupled cluster and inspect labels without clutter.</p>
+      <svg id="graphSvg" class="chart" viewBox="0 0 540 250" style="height:245px;" role="img" aria-label="Temporal coupling network graph"></svg>
       <div class="bond-list" id="bondList"></div>
     </div>
   </section>
 
   <div class="sec-bar">
     <h2><span class="sec-num">03</span>Complete Module Index</h2>
-    <span class="sec-note">Hover headers for metric definitions &bull; Click any row to open inspector</span>
+    <span class="sec-note">Click any diagnosis badge to filter &bull; Click any row for exact 4-pillar score breakdown</span>
   </div>
   <div class="toolbar">
-    <input id="searchInput" class="search" type="search" placeholder="Filter by path or diagnosis..." />
-    <div class="tabs" id="filterTabs"></div>
+    <div class="toolbar-left">
+      <input id="searchInput" class="search" type="search" placeholder="Filter by path or diagnosis..." aria-label="Filter modules" />
+      <div class="tabs" id="filterTabs" role="tablist" aria-label="Filter by diagnosis"></div>
+    </div>
+    <button class="ctrl-btn" id="densityBtn" type="button">Compact rows</button>
+  </div>
+  <div class="abbr-legend">
+    Columns: <strong>Score</strong> (0–100 calibrated risk) &middot; <strong>Rework</strong> (% added lines deleted &le;14d) &middot; <strong>Worst Fn</strong> (peak function cognitive complexity) &middot; <strong>Co-chg</strong> (temporal co-change count)
   </div>
   <div class="table-wrap">
-    <table>
+    <table id="moduleTable">
       <thead>
         <tr>
-          <th data-col="rank" title="Calibrated priority rank">#</th>
-          <th data-col="path">Module</th>
-          <th class="num" data-col="score" title="Calibrated 0-100 risk score using this repo's learned weights">Score</th>
-          <th class="num" data-col="commits" title="Total non-merge commits touching this file">Commits</th>
-          <th class="num" data-col="fixes" title="Commits mentioning fix/bug/revert/regression">Fixes</th>
-          <th class="num" data-col="reworkRate" title="% of added lines deleted/rewritten within 14 days">Rework</th>
-          <th class="num" data-col="maxFnCog" title="Cognitive complexity of the single worst function">MaxFn</th>
-          <th class="num" data-col="cochanges" title="Total co-change occurrences with strongly coupled files">Co-chg</th>
-          <th data-col="driver" title="Pillar where this module stands out most relative to the repo">Diagnosis</th>
+          <th data-col="rank" title="Priority rank ordered by calibrated risk score">#</th>
+          <th data-col="path" title="Relative source path inside the repository">Module</th>
+          <th data-col="driver" title="Dominant pain driver relative to this repository (click a badge in rows to filter)">Diagnosis</th>
+          <th class="num" data-col="score" title="0-100 risk score = weighted sum of 4 repo-calibrated pillar percentiles">Score</th>
+          <th class="num" data-col="commits" title="Non-merge commits touching this file in the analysis window">Commits</th>
+          <th class="num" data-col="fixes" title="Commits mentioning fix/bug/revert/regression (count and % of file commits)">Fixes</th>
+          <th class="num" data-col="reworkRate" title="Early rework: % of added lines rewritten or deleted within 14 days">Rework</th>
+          <th class="num" data-col="maxFnCog" title="Peak cognitive complexity of the single hardest function in this file">Worst Fn</th>
+          <th class="num" data-col="cochanges" title="Total co-change occurrences with strongly coupled modules (P >= 40%)">Co-chg</th>
         </tr>
       </thead>
       <tbody id="tableBody"></tbody>
     </table>
   </div>
-</div>
+</main>
 
 <div class="backdrop" id="backdrop"></div>
-<aside class="drawer" id="drawer" aria-hidden="true">
-  <button class="drawer-close" id="drawerClose" type="button" aria-label="Close">&times;</button>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Module inspector">
+  <button class="drawer-close" id="drawerClose" type="button" aria-label="Close inspector">&times;</button>
   <div id="drawerContent"></div>
 </aside>
-<div class="tooltip" id="tooltip"></div>
+<div class="tooltip" id="tooltip" role="tooltip"></div>
 
 <script>
 const DATA = {data_json};
 const PILLARS = [
-  {{ key: "movement", label: "Movement", cssVar: "--petrol" }},
-  {{ key: "complexity_peak", label: "Complexity", cssVar: "--oxblood" }},
-  {{ key: "social_friction", label: "Coordination", cssVar: "--ochre" }},
-  {{ key: "blast_radius", label: "Coupling", cssVar: "--pine" }},
+  {{ key: "movement", label: "High-churn hotspot", short: "Movement", cssVar: "--petrol", icon: "&#9650;" }},
+  {{ key: "complexity_peak", label: "Complex bottleneck", short: "Complexity", cssVar: "--oxblood", icon: "&#9670;" }},
+  {{ key: "social_friction", label: "Coordination hotspot", short: "Coordination", cssVar: "--ochre", icon: "&#9679;" }},
+  {{ key: "blast_radius", label: "Coupling hub", short: "Coupling", cssVar: "--pine", icon: "&#10070;" }},
 ];
 const PILLAR_BY_KEY = Object.fromEntries(PILLARS.map(p => [p.key, p]));
 
@@ -767,63 +867,106 @@ const tt = document.getElementById("tooltip");
 function showTip(ev, content) {{
   tt.innerHTML = content;
   tt.style.opacity = "1";
-  tt.style.left = Math.min(ev.clientX + 14, window.innerWidth - 350) + "px";
-  tt.style.top = Math.min(ev.clientY + 14, window.innerHeight - 160) + "px";
+  tt.style.left = Math.min(ev.clientX + 14, window.innerWidth - 355) + "px";
+  tt.style.top = Math.min(ev.clientY + 14, window.innerHeight - 165) + "px";
 }}
 function hideTip() {{ tt.style.opacity = "0"; }}
 
-// Header
+async function copyText(text, btn) {{
+  const orig = btn.textContent;
+  try {{
+    await navigator.clipboard.writeText(text);
+    btn.textContent = "Copied";
+  }} catch {{
+    btn.textContent = "Copy failed";
+  }}
+  setTimeout(() => {{ btn.textContent = orig; }}, 1400);
+}}
+
+// Header & Persistent Legend
 const c = DATA.calibration;
 document.getElementById("headerMeta").textContent =
   `v${{DATA.version}} / ${{DATA.totalCommits.toLocaleString()}} commits / ${{DATA.files.length}} modules / ${{DATA.elapsedMs}} ms`;
 
-// 01. Audit Strip
+document.getElementById("globalLegend").innerHTML = PILLARS.map(p =>
+  `<span><span class="swatch" style="background:var(${{p.cssVar}})"></span>${{p.short}}</span>`
+).join("");
+
+// Executive Summary + Collapsible Calibration
 const domKey = Object.keys(c.weights).sort((a, b) => c.weights[b] - c.weights[a])[0];
-const leadCopy = c.confidence === "low"
-  ? "History sample is small — weights stay close to a conservative prior to prevent overfitting."
-  : `In historical backtesting, the top 20% of modules captured <em>${{c.top20Capture}}% of future bug fixes</em> (vs. ${{c.astOnlyCapture}}% for static AST alone). Dominant cost driver: <em>${{PILLAR_BY_KEY[domKey].label}}</em>.`;
+const primaryHeadline = c.confidence === "low"
+  ? `Small history sample (N=${{c.sampleSize}}) — using conservative weights to avoid overfitting.`
+  : `Usury's top 20% captured <strong>${{c.top20Capture}}% of future bug fixes</strong> in historical backtesting.`;
+const secondaryLine = c.confidence === "low"
+  ? `Out-of-sample rank correlation ρ=${{c.backtestRho >= 0 ? "+" : ""}}${{c.backtestRho.toFixed(2)}}. Dominant signal so far: ${{PILLAR_BY_KEY[domKey].short}}.`
+  : `Compared to ${{c.astOnlyCapture}}% for static AST alone. Dominant cost driver in this repository: <strong>${{PILLAR_BY_KEY[domKey].short}}</strong> (${{c.weights[domKey]}}% weight).`;
 
-const weightsRows = PILLARS.map(p => `
-  <div class="w-row">
-    <span><span class="swatch" style="background:var(${{p.cssVar}})"></span>${{p.label}}</span>
-    <div class="w-track"><div class="w-fill" style="width:${{c.weights[p.key]}}%;background:var(${{p.cssVar}})"></div></div>
-    <span class="w-val">${{c.weights[p.key]}}% · ρ${{c.rhos[p.key] >= 0 ? "+" : ""}}${{c.rhos[p.key].toFixed(2)}}</span>
-  </div>
-`).join("");
+const weightsRows = PILLARS.map(p => {{
+  const rho = c.rhos[p.key];
+  const rhoTint = rho >= 0.6 ? `var(${{p.cssVar}})` : (rho >= 0.3 ? "var(--ink-2)" : "var(--muted)");
+  return `
+    <div class="w-row">
+      <span><span class="swatch" style="background:var(${{p.cssVar}})"></span>${{p.short}}</span>
+      <div class="w-track"><div class="w-fill" style="width:${{c.weights[p.key]}}%;background:var(${{p.cssVar}})"></div></div>
+      <span class="w-val"><b>${{c.weights[p.key]}}%</b> <span class="rho-pill" style="color:${{rhoTint}}">ρ=${{rho >= 0 ? "+" : ""}}${{rho.toFixed(2)}}</span></span>
+    </div>`;
+}}).join("");
 
-document.getElementById("auditSection").innerHTML = `
-  <div>
-    <p class="audit-lead">${{leadCopy}}</p>
-    <span class="tag tag-${{c.confidence}}">Self-Audit: ${{c.confidence}} confidence</span>
-    <details class="method">
-      <summary>Calibration methodology (T1 &rarr; T2)</summary>
-      <p>
-        Split chronologically into <b>T1 (${{c.t1Commits}} commits)</b> and <b>T2 (${{c.t2Commits}} commits)</b> across <b>N=${{c.sampleSize}}</b> production files (${{c.t2Fixes}} real T2 fixes${{c.prEnriched ? " + GitHub PR review friction" : ""}}).
-        AST snapshots at the T1/T2 boundary were read via <code>git cat-file --batch</code> with zero future leakage.
-        Out-of-sample rank correlation: <b>ρ=${{c.backtestRho >= 0 ? "+" : ""}}${{c.backtestRho.toFixed(2)}}</b>, Empirical Bayes shrinkage <b>λ=${{c.shrinkageLambda}}</b>.
-      </p>
-    </details>
+document.getElementById("execBox").innerHTML = `
+  <div class="exec-top">
+    <div>
+      <p class="exec-primary">${{primaryHeadline}}</p>
+      <p class="exec-sub">${{secondaryLine}}</p>
+    </div>
+    <button type="button" class="audit-badge" id="auditJumpBtn" aria-label="Toggle calibration details">
+      <span class="ab-top conf-${{c.confidence}}">Self-Audit: ${{c.confidence}} confidence</span>
+      <span class="ab-sub">T1&rarr;T2 ρ=${{c.backtestRho >= 0 ? "+" : ""}}${{c.backtestRho.toFixed(2)}} &middot; N=${{c.sampleSize}} files</span>
+    </button>
   </div>
-  <div class="weights-col">
-    <div class="kicker" style="margin-bottom:8px;">Learned 4-Pillar Weights</div>
-    ${{weightsRows}}
-  </div>
+  <details class="cal-drawer" id="calDrawer">
+    <summary>Calibration weights &amp; leak-free T1 &rarr; T2 methodology</summary>
+    <div class="cal-body">
+      <div>
+        <div class="kicker" style="margin-bottom:8px;">Learned 4-Pillar Weights (Repo-Specific)</div>
+        ${{weightsRows}}
+      </div>
+      <div class="cal-notes">
+        <div class="kicker" style="margin-bottom:6px;">How this was verified</div>
+        History was split chronologically into <b>T1 (${{c.t1Commits}} commits)</b> and <b>T2 (${{c.t2Commits}} commits)</b> across <b>N=${{c.sampleSize}}</b> production files (${{c.t2Fixes}} real fixes in T2${{c.prEnriched ? " + GitHub PR review friction" : ""}}).
+        AST snapshots at the exact T1/T2 boundary were extracted via <code>git cat-file --batch</code> with zero future leakage.
+        Empirical weights were blended toward a conservative prior using shrinkage <b>λ=${{c.shrinkageLambda}}</b>.
+      </div>
+    </div>
+  </details>
 `;
+document.getElementById("auditJumpBtn").addEventListener("click", () => {{
+  const d = document.getElementById("calDrawer");
+  d.open = !d.open;
+}});
 
-// Drawer
+// Inspector Drawer (with exact 4-pillar score math)
 const drawer = document.getElementById("drawer");
 const backdrop = document.getElementById("backdrop");
+let lastFocus = null;
+
 function openDrawer(f) {{
+  lastFocus = document.activeElement;
   const scVar = scoreColorVar(f.score);
-  const pHtml = PILLARS.map(p => `
-    <div class="pm-row">
-      <div class="pm-head">
-        <span><span class="swatch" style="background:var(${{p.cssVar}})"></span>${{p.label}}</span>
-        <b style="font-family:var(--mono)">p${{Math.round(f.pillars[p.key])}}</b>
-      </div>
-      <div class="pm-track"><div class="pm-fill" style="width:${{f.pillars[p.key]}}%;background:var(${{p.cssVar}})"></div></div>
-    </div>
-  `).join("");
+  const pMeta = PILLAR_BY_KEY[f.driver];
+
+  const contribRows = PILLARS.map(p => {{
+    const pct = Math.round(f.pillars[p.key]);
+    const pts = f.contributions[p.key].toFixed(1);
+    const w = c.weights[p.key];
+    return `
+      <div class="pm-row">
+        <div class="pm-head">
+          <span><span class="swatch" style="background:var(${{p.cssVar}})"></span>${{p.short}} <span style="color:var(--muted);font-family:var(--mono);font-size:11px">(p${{pct}} &times; ${{w}}%)</span></span>
+          <b style="font-family:var(--mono)">+${{pts}} pts</b>
+        </div>
+        <div class="pm-track"><div class="pm-fill" style="width:${{pct}}%;background:var(${{p.cssVar}})"></div></div>
+      </div>`;
+  }}).join("");
 
   const partnersHtml = f.partners.length
     ? f.partners.map(pt => `
@@ -834,13 +977,17 @@ function openDrawer(f) {{
     : `<div style="font-size:12.5px;color:var(--muted)">No strong temporal coupling partners detected.</div>`;
 
   document.getElementById("drawerContent").innerHTML = `
-    <div class="kicker">Rank #${{f.rank}} / ${{f.lang}} ${{f.essential ? '<span class="tag tag-ess">essential</span>' : ''}}</div>
+    <div class="kicker">Rank #${{f.rank}} / ${{f.lang}} ${{f.essential ? '<span class="tag-ess">essential</span>' : ''}}</div>
     <h3 style="margin:6px 0 8px;font-family:var(--mono);font-size:14.5px;word-break:break-all;">${{f.path}}</h3>
-    <div style="font-family:var(--mono);font-size:13px;color:var(${{scVar}});font-weight:700;margin-bottom:14px;">
-      Score ${{f.score}} — ${{f.diagnosis}}
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+      <span class="diag-tag" style="color:var(${{pMeta.cssVar}})">${{pMeta.icon}} ${{f.diagnosis}}</span>
+      <span class="score-chip" style="color:var(${{scVar}})">Score ${{f.score}} / 100</span>
     </div>
-    <div style="background:var(--surface-alt);border-left:3px solid var(${{PILLAR_BY_KEY[f.driver].cssVar}});padding:11px 13px;font-size:12.5px;color:var(--ink-2);">
-      <div class="kicker" style="color:var(--ink);margin-bottom:4px;">Suggested Move</div>
+    <div style="background:var(--surface-alt);border-left:3px solid var(${{pMeta.cssVar}});padding:12px 14px;font-size:13px;color:var(--ink);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+        <span class="kicker" style="color:var(--ink)">Recommended Action</span>
+        <button type="button" class="copy-btn" id="drawerCopyBtn">Copy recommendation</button>
+      </div>
       ${{f.action}}
     </div>
     <div class="d-kv">
@@ -848,61 +995,83 @@ function openDrawer(f) {{
       <div><div class="k">Fix Commits</div><div class="v">${{f.fixes}} <span style="font-size:11.5px;color:var(--muted)">(${{f.fixRatio}}%)</span></div></div>
       <div><div class="k">Early Rework (&le;14d)</div><div class="v">${{f.reworkRate}}%</div></div>
       <div><div class="k">Worst Function</div><div class="v">${{f.maxFnCog}} <span style="font-size:11.5px;color:var(--muted)">(${{f.maxFnLines}}L)</span></div></div>
-      <div><div class="k">Authors</div><div class="v">${{f.authors}}</div></div>
+      <div><div class="k">Distinct Authors</div><div class="v">${{f.authors}}</div></div>
       <div><div class="k">SLOC / Nesting</div><div class="v">${{f.sloc}} <span style="font-size:11.5px;color:var(--muted)">(d${{f.maxNesting}})</span></div></div>
     </div>
-    <div class="kicker" style="margin:18px 0 8px;">4-Pillar Percentiles</div>
-    ${{pHtml}}
+    <div class="kicker" style="margin:18px 0 6px;">Exact Score Contribution (No Black Box)</div>
+    ${{contribRows}}
     <div class="kicker" style="margin:20px 0 6px;">Co-Changing Partners</div>
     <div>${{partnersHtml}}</div>
   `;
+
+  document.getElementById("drawerCopyBtn").addEventListener("click", (e) => {{
+    const snippet = `[Usury #${{f.rank}}] ${{f.path}} (Score ${{f.score}}, ${{f.diagnosis}}): ${{f.action}}`;
+    copyText(snippet, e.currentTarget);
+  }});
+
   drawer.classList.add("open");
   backdrop.classList.add("open");
   drawer.setAttribute("aria-hidden", "false");
+  document.getElementById("drawerClose").focus();
 }}
 function closeDrawer() {{
   drawer.classList.remove("open");
   backdrop.classList.remove("open");
   drawer.setAttribute("aria-hidden", "true");
+  if (lastFocus && typeof lastFocus.focus === "function") lastFocus.focus();
 }}
 document.getElementById("drawerClose").addEventListener("click", closeDrawer);
 backdrop.addEventListener("click", closeDrawer);
 document.addEventListener("keydown", e => {{ if (e.key === "Escape") closeDrawer(); }});
 
-// 02. Priority Ledger (Top 3)
+// 01. Priority Ledger (Action-first equal-width cards)
 const ledger = document.getElementById("ledgerGrid");
 DATA.files.slice(0, 3).forEach(f => {{
   const sp = splitPath(f.path);
+  const pMeta = PILLAR_BY_KEY[f.driver];
   const scVar = scoreColorVar(f.score);
   const el = document.createElement("article");
   el.className = "ledger-item";
+  el.tabIndex = 0;
+  el.setAttribute("role", "button");
+  el.setAttribute("aria-label", `Inspect priority #${{f.rank}} ${{f.path}}, score ${{f.score}}, ${{f.diagnosis}}`);
   el.innerHTML = `
     <div>
-      <div class="li-head">
-        <div>
-          <div class="kicker">No. 0${{f.rank}} · ${{f.diagnosis}} ${{f.essential ? '<span class="tag tag-ess">essential</span>' : ''}}</div>
-          <div class="li-file">${{sp.name}}</div>
-          <div class="li-dir">${{sp.dir}}</div>
-        </div>
-        <div class="li-score" style="color:var(${{scVar}})">${{Math.round(f.score)}}</div>
+      <div class="li-meta">
+        <span class="diag-tag" style="color:var(${{pMeta.cssVar}})">${{pMeta.icon}} ${{f.diagnosis}}</span>
+        <span class="score-chip" style="color:var(${{scVar}})">#${{f.rank}} &middot; ${{Math.round(f.score)}}</span>
       </div>
-      <div class="li-metrics" style="margin-top:14px;">
-        <div><span>Fix commits</span><b>${{f.fixes}} (${{f.fixRatio}}%)</b></div>
-        <div><span>14d rework</span><b>${{f.reworkRate}}%</b></div>
-        <div><span>Worst function</span><b>${{f.maxFnCog}} cog</b></div>
+      <div class="li-file">${{sp.name}}${{f.essential ? '<span class="tag-ess">essential</span>' : ''}}</div>
+      <div class="li-dir">${{sp.dir}}</div>
+      <div class="li-action-lead">${{f.action}}</div>
+    </div>
+    <div>
+      <div class="li-metrics">
+        <div><span>Fixes</span><b>${{f.fixes}} (${{f.fixRatio}}%)</b></div>
+        <div><span>14d Rework</span><b>${{f.reworkRate}}%</b></div>
+        <div><span>Worst Fn</span><b>${{f.maxFnCog}} cog</b></div>
         <div><span>Co-changes</span><b>${{f.cochanges}}</b></div>
       </div>
-    </div>
-    <div class="li-action">
-      <strong>Action</strong>
-      ${{f.action}}
+      <div class="li-foot">
+        <span class="link-hint">Inspect 4-pillar math &rarr;</span>
+        <button type="button" class="copy-btn">Copy action</button>
+      </div>
     </div>
   `;
+  const copyBtn = el.querySelector(".copy-btn");
+  copyBtn.addEventListener("click", (ev) => {{
+    ev.stopPropagation();
+    const snippet = `[Usury #${{f.rank}}] ${{f.path}} (Score ${{f.score}}, ${{f.diagnosis}}): ${{f.action}}`;
+    copyText(snippet, copyBtn);
+  }});
   el.addEventListener("click", () => openDrawer(f));
+  el.addEventListener("keydown", (ev) => {{
+    if (ev.key === "Enter" || ev.key === " ") {{ ev.preventDefault(); openDrawer(f); }}
+  }});
   ledger.appendChild(el);
 }});
 
-// Render Charts (re-invoked on theme switch so SVG colors match active theme)
+// 02. Charts (re-rendered on theme switch)
 function renderCharts() {{
   const ink = cssColor("--ink");
   const muted = cssColor("--muted");
@@ -913,7 +1082,7 @@ function renderCharts() {{
   const petrol = cssColor("--petrol");
   const surface = cssColor("--surface");
 
-  // Scatter
+  // Risk Quadrants Scatter
   const svg = document.getElementById("scatterSvg");
   const W = 640, H = 360, pad = {{ l: 48, r: 18, t: 18, b: 40 }};
   const files = DATA.files;
@@ -936,9 +1105,9 @@ function renderCharts() {{
       `<rect x="${{medX.toFixed(1)}}" y="${{pad.t}}" width="${{(W - pad.r - medX).toFixed(1)}}" height="${{(medY - pad.t).toFixed(1)}}" fill="${{oxTint}}"/>`,
       `<line x1="${{medX.toFixed(1)}}" y1="${{pad.t}}" x2="${{medX.toFixed(1)}}" y2="${{H - pad.b}}" stroke="${{rule}}" stroke-dasharray="3 3"/>`,
       `<line x1="${{pad.l}}" y1="${{medY.toFixed(1)}}" x2="${{W - pad.r}}" y2="${{medY.toFixed(1)}}" stroke="${{rule}}" stroke-dasharray="3 3"/>`,
-      `<text x="${{W - pad.r - 6}}" y="${{pad.t + 14}}" fill="${{oxblood}}" font-family="ui-monospace,monospace" font-size="10" font-weight="700" text-anchor="end">DANGER ZONE — REFACTOR FIRST</text>`,
+      `<text x="${{W - pad.r - 6}}" y="${{pad.t + 14}}" fill="${{oxblood}}" font-family="ui-monospace,monospace" font-size="10" font-weight="700" text-anchor="end">HIGH CHURN + COMPLEXITY — PRIORITIZE</text>`,
       `<text x="${{pad.l + 6}}" y="${{pad.t + 14}}" fill="${{muted}}" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="start">COMPLEX / STABLE</text>`,
-      `<text x="${{W - pad.r - 6}}" y="${{H - pad.b - 8}}" fill="${{muted}}" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="end">ACTIVE / CLEAN</text>`,
+      `<text x="${{W - pad.r - 6}}" y="${{H - pad.b - 8}}" fill="${{muted}}" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="end">ACTIVE / LOW COMPLEXITY</text>`,
       `<line x1="${{pad.l}}" y1="${{H - pad.b}}" x2="${{W - pad.r}}" y2="${{H - pad.b}}" stroke="${{ink}}" stroke-width="1"/>`,
       `<line x1="${{pad.l}}" y1="${{pad.t}}" x2="${{pad.l}}" y2="${{H - pad.b}}" stroke="${{ink}}" stroke-width="1"/>`,
     ];
@@ -958,21 +1127,21 @@ function renderCharts() {{
     }}
     parts.push(
       `<text x="${{W / 2}}" y="${{H - 6}}" fill="${{muted}}" font-family="ui-monospace,monospace" font-size="10.5" text-anchor="middle">TOTAL CHURN LINES (LOG)</text>`,
-      `<text x="13" y="${{H / 2}}" fill="${{muted}}" font-family="ui-monospace,monospace" font-size="10.5" text-anchor="middle" transform="rotate(-90 13 ${{H / 2}})">PEAK FUNCTION COGNITIVE</text>`
+      `<text x="13" y="${{H / 2}}" fill="${{muted}}" font-family="ui-monospace,monospace" font-size="10.5" text-anchor="middle" transform="rotate(-90 13 ${{H / 2}})">WORST FUNCTION COGNITIVE</text>`
     );
 
     [...files].reverse().forEach(f => {{
       const cx = sx(f.churn), cy = sy(f.maxFnCog);
-      const r = 4.5 + 10.5 * Math.sqrt(f.cochanges / maxCo);
-      const fill = cssColor(scoreColorVar(f.score));
-      parts.push(`<circle data-rank="${{f.rank}}" cx="${{cx.toFixed(1)}}" cy="${{cy.toFixed(1)}}" r="${{r.toFixed(1)}}" fill="${{fill}}" fill-opacity="0.78" stroke="${{surface}}" stroke-width="1.3" style="cursor:pointer"/>`);
+      const r = 4.5 + 10 * Math.sqrt(f.cochanges / maxCo);
+      const fill = cssColor(PILLAR_BY_KEY[f.driver].cssVar);
+      parts.push(`<circle tabindex="0" role="button" aria-label="#${{f.rank}} ${{f.path}}, score ${{f.score}}, ${{f.diagnosis}}" data-rank="${{f.rank}}" cx="${{cx.toFixed(1)}}" cy="${{cy.toFixed(1)}}" r="${{r.toFixed(1)}}" fill="${{fill}}" fill-opacity="0.82" stroke="${{surface}}" stroke-width="1.3" style="cursor:pointer"/>`);
     }});
 
     files.slice(0, 4).forEach((f, idx) => {{
       const cx = sx(f.churn), cy = sy(f.maxFnCog);
       const anchor = cx > W - 125 ? "end" : "start";
       const dx = cx > W - 125 ? -10 : 10;
-      const dy = idx % 2 === 0 ? -8 : 13;
+      const dy = idx % 2 === 0 ? -9 : 14;
       parts.push(`<text x="${{(cx + dx).toFixed(1)}}" y="${{(cy + dy).toFixed(1)}}" fill="${{ink}}" font-family="ui-monospace,monospace" font-size="10" font-weight="600" text-anchor="${{anchor}}" style="pointer-events:none">${{splitPath(f.path).name}}</text>`);
     }});
 
@@ -981,83 +1150,133 @@ function renderCharts() {{
     svg.querySelectorAll("circle").forEach(el => {{
       const f = byRank[Number(el.dataset.rank)];
       el.addEventListener("mousemove", ev => showTip(ev,
-        `<b>#${{f.rank}} ${{f.path}}</b><br/>Score ${{f.score}} · ${{f.diagnosis}}<br/>` +
-        `Churn ${{f.churn.toLocaleString()}}L (${{f.commits}} commits) · Fixes ${{f.fixes}} (${{f.fixRatio}}%)<br/>` +
-        `Worst fn ${{f.maxFnCog}} cog · Co-changes ${{f.cochanges}}`
+        `<b>#${{f.rank}} ${{f.path}}</b><br/>Score ${{f.score}} &middot; ${{f.diagnosis}}<br/>` +
+        `Churn ${{f.churn.toLocaleString()}}L (${{f.commits}} commits) &middot; Fixes ${{f.fixes}} (${{f.fixRatio}}%)<br/>` +
+        `Worst fn ${{f.maxFnCog}} cog &middot; Co-changes ${{f.cochanges}}`
       ));
       el.addEventListener("mouseleave", hideTip);
       el.addEventListener("click", () => openDrawer(f));
+      el.addEventListener("keydown", ev => {{
+        if (ev.key === "Enter" || ev.key === " ") {{ ev.preventDefault(); openDrawer(f); }}
+      }});
     }});
   }}
 
-  // Coupling Graph
+  // Coupling Graph with clean hover/focus-revealed labels (prevents overlap)
   const gsvg = document.getElementById("graphSvg");
   const bondList = document.getElementById("bondList");
   const pairs = DATA.pairs.slice(0, 12);
   if (!pairs.length) {{
-    gsvg.innerHTML = `<text x="270" y="122" fill="${{muted}}" font-family="ui-monospace,monospace" font-size="12" text-anchor="middle">No strong temporal coupling bonds detected.</text>`;
+    gsvg.innerHTML = `<text x="270" y="125" fill="${{muted}}" font-family="ui-monospace,monospace" font-size="12" text-anchor="middle">No strong temporal coupling bonds detected.</text>`;
     return;
   }}
 
-  const nodeSet = new Set();
-  pairs.forEach(p => {{ nodeSet.add(p.a); nodeSet.add(p.b); }});
-  const nodes = Array.from(nodeSet).slice(0, 10);
+  const deg = {{}};
+  pairs.forEach(p => {{
+    deg[p.a] = (deg[p.a] || 0) + p.coChanges;
+    deg[p.b] = (deg[p.b] || 0) + p.coChanges;
+  }});
+  const nodes = Object.keys(deg).sort((a, b) => deg[b] - deg[a]).slice(0, 10);
   const activeSet = new Set(nodes);
   const visPairs = pairs.filter(p => activeSet.has(p.a) && activeSet.has(p.b));
 
-  const cx = 270, cy = 122, rx = 160, ry = 82;
+  // Deterministic force-relaxed layout starting from ellipse to reduce edge crossings
+  const cx = 270, cy = 125;
   const pos = {{}};
   nodes.forEach((n, i) => {{
     const ang = (2 * Math.PI * i) / nodes.length - Math.PI / 2;
-    pos[n] = {{ x: cx + rx * Math.cos(ang), y: cy + ry * Math.sin(ang), short: splitPath(n).name }};
+    pos[n] = {{ x: cx + 160 * Math.cos(ang), y: cy + 82 * Math.sin(ang), short: splitPath(n).name }};
   }});
-  const maxCo = Math.max(...visPairs.map(p => p.coChanges), 1);
+  for (let iter = 0; iter < 35; iter++) {{
+    for (let i = 0; i < nodes.length; i++) {{
+      for (let j = i + 1; j < nodes.length; j++) {{
+        const a = pos[nodes[i]], b = pos[nodes[j]];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d < 86) {{
+          const push = (86 - d) * 0.12;
+          const ux = dx / d, uy = dy / d;
+          a.x -= ux * push; a.y -= uy * push;
+          b.x += ux * push; b.y += uy * push;
+        }}
+      }}
+    }}
+    visPairs.forEach(p => {{
+      const a = pos[p.a], b = pos[p.b];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d > 145) {{
+        const pull = (d - 145) * 0.04;
+        const ux = dx / d, uy = dy / d;
+        a.x += ux * pull; a.y += uy * pull;
+        b.x -= ux * pull; b.y -= uy * pull;
+      }}
+    }});
+    nodes.forEach(n => {{
+      pos[n].x = Math.max(75, Math.min(465, pos[n].x));
+      pos[n].y = Math.max(30, Math.min(220, pos[n].y));
+    }});
+  }}
 
+  const maxCo = Math.max(...visPairs.map(p => p.coChanges), 1);
+  const topFourNodes = new Set(nodes.slice(0, 4));
   let gparts = [];
   visPairs.forEach((p, idx) => {{
     const a = pos[p.a], b = pos[p.b];
-    const w = 1.2 + 3.8 * (p.coChanges / maxCo);
-    gparts.push(`<line class="edge" data-a="${{p.a}}" data-b="${{p.b}}" data-pidx="${{idx}}" x1="${{a.x.toFixed(1)}}" y1="${{a.y.toFixed(1)}}" x2="${{b.x.toFixed(1)}}" y2="${{b.y.toFixed(1)}}" stroke="${{pine}}" stroke-opacity="0.5" stroke-width="${{w.toFixed(1)}}" style="cursor:pointer;transition:opacity .12s"/>`);
+    const w = 1.3 + 3.8 * (p.coChanges / maxCo);
+    gparts.push(`<line class="edge" data-a="${{p.a}}" data-b="${{p.b}}" data-pidx="${{idx}}" x1="${{a.x.toFixed(1)}}" y1="${{a.y.toFixed(1)}}" x2="${{b.x.toFixed(1)}}" y2="${{b.y.toFixed(1)}}" stroke="${{pine}}" stroke-opacity="0.48" stroke-width="${{w.toFixed(1)}}" style="cursor:pointer;transition:opacity .12s"/>`);
   }});
   nodes.forEach(n => {{
     const p = pos[n];
-    gparts.push(`<circle class="gnode" data-node="${{n}}" cx="${{p.x.toFixed(1)}}" cy="${{p.y.toFixed(1)}}" r="5.5" fill="${{petrol}}" stroke="${{surface}}" stroke-width="1.5" style="cursor:pointer;transition:opacity .12s"/>`);
-    const anchor = p.x < cx - 16 ? "end" : (p.x > cx + 16 ? "start" : "middle");
-    const dx = p.x < cx - 16 ? -10 : (p.x > cx + 16 ? 10 : 0);
-    const dy = p.y < cy - 55 ? -10 : (p.y > cy + 55 ? 15 : 4);
-    gparts.push(`<text x="${{(p.x + dx).toFixed(1)}}" y="${{(p.y + dy).toFixed(1)}}" fill="${{ink}}" font-family="ui-monospace,monospace" font-size="10" text-anchor="${{anchor}}" style="pointer-events:none">${{p.short}}</text>`);
+    const r = topFourNodes.has(n) ? 6.5 : 5;
+    gparts.push(`<circle class="gnode" tabindex="0" role="button" aria-label="Coupled module ${{n}}" data-node="${{n}}" cx="${{p.x.toFixed(1)}}" cy="${{p.y.toFixed(1)}}" r="${{r}}" fill="${{petrol}}" stroke="${{surface}}" stroke-width="1.5" style="cursor:pointer;transition:opacity .12s"/>`);
+    const anchor = p.x < cx - 20 ? "end" : (p.x > cx + 20 ? "start" : "middle");
+    const dx = p.x < cx - 20 ? -10 : (p.x > cx + 20 ? 10 : 0);
+    const dy = p.y < 52 ? -10 : (p.y > 195 ? 16 : 4);
+    const defaultOpacity = topFourNodes.has(n) ? "1" : "0.55";
+    gparts.push(`<text class="glabel" data-node="${{n}}" data-base-op="${{defaultOpacity}}" x="${{(p.x + dx).toFixed(1)}}" y="${{(p.y + dy).toFixed(1)}}" fill="${{ink}}" opacity="${{defaultOpacity}}" font-family="ui-monospace,monospace" font-size="10" font-weight="${{topFourNodes.has(n) ? "700" : "400"}}" text-anchor="${{anchor}}" style="pointer-events:none;transition:opacity .12s">${{p.short}}</text>`);
   }});
   gsvg.innerHTML = gparts.join("");
 
   const edges = gsvg.querySelectorAll(".edge");
   const gnodes = gsvg.querySelectorAll(".gnode");
+  const glabels = gsvg.querySelectorAll(".glabel");
   const fileByPath = Object.fromEntries(DATA.files.map(f => [f.path, f]));
+
+  function focusCluster(name) {{
+    const conn = new Set([name]);
+    edges.forEach(e => {{
+      const hit = e.dataset.a === name || e.dataset.b === name;
+      e.style.opacity = hit ? "0.95" : "0.08";
+      if (hit) {{ conn.add(e.dataset.a); conn.add(e.dataset.b); }}
+    }});
+    gnodes.forEach(n => {{ n.style.opacity = conn.has(n.dataset.node) ? "1" : "0.18"; }});
+    glabels.forEach(l => {{ l.style.opacity = conn.has(l.dataset.node) ? "1" : "0.08"; }});
+  }}
+  function clearCluster() {{
+    edges.forEach(e => {{ e.style.opacity = "0.48"; }});
+    gnodes.forEach(n => {{ n.style.opacity = "1"; }});
+    glabels.forEach(l => {{ l.style.opacity = l.dataset.baseOp; }});
+  }}
 
   edges.forEach(el => {{
     const p = visPairs[Number(el.dataset.pidx)];
     el.addEventListener("mousemove", ev => showTip(ev,
-      `<b>${{p.a}}</b> &harr; <b>${{p.b}}</b><br/>Co-changes: <b>${{p.coChanges}}</b><br/>P(B|A) ${{p.pBA}}% · P(A|B) ${{p.pAB}}%`
+      `<b>${{p.a}}</b> &harr; <b>${{p.b}}</b><br/>Co-changes: <b>${{p.coChanges}}</b><br/>P(B|A) ${{p.pBA}}% &middot; P(A|B) ${{p.pAB}}%`
     ));
     el.addEventListener("mouseleave", hideTip);
   }});
   gnodes.forEach(el => {{
     const name = el.dataset.node;
-    el.addEventListener("mouseenter", () => {{
-      const conn = new Set([name]);
-      edges.forEach(e => {{
-        const hit = e.dataset.a === name || e.dataset.b === name;
-        e.style.opacity = hit ? "0.95" : "0.08";
-        if (hit) {{ conn.add(e.dataset.a); conn.add(e.dataset.b); }}
-      }});
-      gnodes.forEach(n => {{ n.style.opacity = conn.has(n.dataset.node) ? "1" : "0.18"; }});
-    }});
-    el.addEventListener("mousemove", ev => showTip(ev, `<b>${{name}}</b><br/>Click to inspect module`));
-    el.addEventListener("mouseleave", () => {{
-      edges.forEach(e => {{ e.style.opacity = "0.5"; }});
-      gnodes.forEach(n => {{ n.style.opacity = "1"; }});
-      hideTip();
-    }});
+    el.addEventListener("mouseenter", () => focusCluster(name));
+    el.addEventListener("focus", () => focusCluster(name));
+    el.addEventListener("mousemove", ev => showTip(ev, `<b>${{name}}</b><br/>Click or press Enter to inspect`));
+    el.addEventListener("mouseleave", () => {{ clearCluster(); hideTip(); }});
+    el.addEventListener("blur", clearCluster);
     el.addEventListener("click", () => {{ if (fileByPath[name]) openDrawer(fileByPath[name]); }});
+    el.addEventListener("keydown", ev => {{
+      if ((ev.key === "Enter" || ev.key === " ") && fileByPath[name]) {{ ev.preventDefault(); openDrawer(fileByPath[name]); }}
+    }});
   }});
 
   bondList.innerHTML = DATA.pairs.slice(0, 6).map(p => {{
@@ -1073,7 +1292,7 @@ function renderCharts() {{
   }}).join("");
 }}
 
-// Theme switch
+// Theme & Density toggles
 const themeBtn = document.getElementById("themeBtn");
 themeBtn.addEventListener("click", () => {{
   const root = document.documentElement;
@@ -1083,24 +1302,43 @@ themeBtn.addEventListener("click", () => {{
   renderCharts();
 }});
 
-// 03. Table + Tabs
+const densityBtn = document.getElementById("densityBtn");
+densityBtn.addEventListener("click", () => {{
+  const tbl = document.getElementById("moduleTable");
+  const isCompact = tbl.classList.toggle("compact");
+  densityBtn.textContent = isCompact ? "Comfortable rows" : "Compact rows";
+}});
+
+// 03. Table + Quick Diagnosis Filters
 let activeDriver = "all", sortCol = "score", sortAsc = false;
 const tabDefs = [
-  {{ id: "all", label: "All" }},
-  ...PILLARS.map(p => ({{ id: p.key, label: p.label }})),
+  {{ id: "all", label: "All (" + DATA.files.length + ")" }},
+  ...PILLARS.map(p => ({{
+    id: p.key,
+    label: p.label + " (" + DATA.files.filter(f => f.driver === p.key).length + ")",
+  }})),
 ];
 const tabsEl = document.getElementById("filterTabs");
+
+function setActiveDriver(id) {{
+  activeDriver = id;
+  tabsEl.querySelectorAll(".tab").forEach(btn => {{
+    const on = btn.dataset.id === id;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  }});
+  renderTable();
+}}
+
 tabDefs.forEach(def => {{
   const b = document.createElement("button");
   b.type = "button";
+  b.role = "tab";
+  b.dataset.id = def.id;
   b.className = "tab" + (def.id === "all" ? " active" : "");
+  b.setAttribute("aria-selected", def.id === "all" ? "true" : "false");
   b.textContent = def.label;
-  b.addEventListener("click", () => {{
-    activeDriver = def.id;
-    tabsEl.querySelectorAll(".tab").forEach(x => x.classList.remove("active"));
-    b.classList.add("active");
-    renderTable();
-  }});
+  b.addEventListener("click", () => setActiveDriver(def.id));
   tabsEl.appendChild(b);
 }});
 
@@ -1119,11 +1357,16 @@ function renderTable() {{
   const tbody = document.getElementById("tableBody");
   tbody.innerHTML = rows.map(f => {{
     const scVar = scoreColorVar(f.score);
-    const drVar = PILLAR_BY_KEY[f.driver].cssVar;
+    const pMeta = PILLAR_BY_KEY[f.driver];
     return `
-      <tr data-rank="${{f.rank}}">
+      <tr tabindex="0" data-rank="${{f.rank}}" aria-label="Row #${{f.rank}} ${{f.path}}, ${{f.diagnosis}}, score ${{f.score}}">
         <td style="font-family:var(--mono);color:var(--muted)">${{String(f.rank).padStart(2, "0")}}</td>
-        <td><code>${{f.path}}</code>${{f.essential ? '<span class="tag tag-ess">essential</span>' : ''}}</td>
+        <td><code>${{f.path}}</code>${{f.essential ? '<span class="tag-ess">essential</span>' : ''}}</td>
+        <td>
+          <button type="button" class="diag-btn" data-filter="${{f.driver}}" title="Filter table by ${{f.diagnosis}}">
+            <span class="swatch" style="background:var(${{pMeta.cssVar}});margin-right:2px"></span>${{f.diagnosis}}
+          </button>
+        </td>
         <td class="num">
           <span class="score-inline">
             <span class="sbar"><div style="width:${{f.score}}%;background:var(${{scVar}})"></div></span>
@@ -1135,13 +1378,23 @@ function renderTable() {{
         <td class="num">${{f.reworkRate}}%</td>
         <td class="num">${{f.maxFnCog}}</td>
         <td class="num">${{f.cochanges}}</td>
-        <td><span class="swatch" style="background:var(${{drVar}})"></span>${{f.diagnosis}}</td>
       </tr>`;
   }}).join("");
 
   const byRank = Object.fromEntries(DATA.files.map(f => [f.rank, f]));
   tbody.querySelectorAll("tr").forEach(tr => {{
-    tr.addEventListener("click", () => openDrawer(byRank[Number(tr.dataset.rank)]));
+    const f = byRank[Number(tr.dataset.rank)];
+    tr.addEventListener("click", () => openDrawer(f));
+    tr.addEventListener("keydown", ev => {{
+      if (ev.key === "Enter" || ev.key === " ") {{ ev.preventDefault(); openDrawer(f); }}
+    }});
+  }});
+  tbody.querySelectorAll(".diag-btn").forEach(btn => {{
+    btn.addEventListener("click", ev => {{
+      ev.stopPropagation();
+      const target = btn.dataset.filter;
+      setActiveDriver(activeDriver === target ? "all" : target);
+    }});
   }});
 }}
 

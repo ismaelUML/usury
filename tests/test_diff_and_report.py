@@ -169,7 +169,9 @@ def test_html_report_is_self_contained(tmp_path: Path) -> None:
     assert "<!DOCTYPE html>" in html_text
     assert "src/core.py" in html_text
     assert "demo-repo" in html_text
-    assert "DANGER ZONE" in html_text
+    assert "HIGH CHURN + COMPLEXITY" in html_text
     assert "Complex bottleneck" in html_text
+    assert "Exact Score Contribution" in html_text
+    assert "prefers-reduced-motion" in html_text
     # Verificamos que no dependa de CDNs externos
     assert "https://" not in html_text
