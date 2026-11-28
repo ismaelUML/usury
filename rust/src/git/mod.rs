@@ -1,5 +1,8 @@
 pub mod metrics;
 pub mod parser;
+pub mod rework;
+
+use crate::git::rework::Hunk;
 
 #[derive(Debug, Clone)]
 pub struct FileChange {
@@ -8,6 +11,7 @@ pub struct FileChange {
     pub head_path: String,
     pub old_path: String,
     pub new_path: String,
+    pub hunks: Vec<Hunk>,
 }
 
 #[derive(Debug, Clone)]

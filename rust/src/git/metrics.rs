@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::ast::is_supported_source;
+use crate::git::rework::FileReworkTracker;
 use crate::git::{CommitRecord, CouplingPair, FileGitSignals};
 
 static FIX_COMMIT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -26,8 +27,8 @@ pub fn aggregate_git_signals(
     let mut authors_by_file: HashMap<String, HashSet<String>> = HashMap::new();
     let mut fix_by_file: HashMap<String, usize> = HashMap::new();
 
-    // Ventana deslizante (timestamp, added_lines) por archivo para rework temprano
-    let mut recent_adds: HashMap<String, Vec<(i64, usize)>> = HashMap::new();
+    // Rastreador exacto de intervalos de lineas por archivo (reemplaza el proxy de v0.1.0)
+    let mut rework_trackers: HashMap<String, FileReworkTracker> = HashMap::new();
     let mut rework_deleted: HashMap<String, usize> = HashMap::new();
     let mut pair_counts: HashMap<(String, String), usize> = HashMap::new();
 
@@ -55,14 +56,10 @@ pub fn aggregate_git_signals(
                 *fix_by_file.entry(path.clone()).or_insert(0) += 1;
             }
 
-            let recent = recent_adds.entry(path.clone()).or_default();
-            recent.retain(|(prev_ts, _)| commit.ts - *prev_ts <= window_secs);
-            let recent_pool: usize = recent.iter().map(|(_, a)| *a).sum();
-            if ch.deleted > 0 && recent_pool > 0 {
-                *rework_deleted.entry(path.clone()).or_insert(0) += ch.deleted.min(recent_pool);
-            }
-            if ch.added > 0 {
-                recent.push((commit.ts, ch.added));
+            let tracker = rework_trackers.entry(path.clone()).or_default();
+            let hit = tracker.apply_commit(commit.ts, window_secs, &ch.hunks);
+            if hit > 0 {
+                *rework_deleted.entry(path.clone()).or_insert(0) += hit;
             }
         }
 
@@ -166,9 +163,15 @@ pub fn aggregate_git_signals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::rework::Hunk;
     use crate::git::FileChange;
 
-    fn make_commit(ts: i64, author: &str, subject: &str, files: &[(&str, usize, usize)]) -> CommitRecord {
+    fn make_commit(
+        ts: i64,
+        author: &str,
+        subject: &str,
+        files: &[(&str, Vec<Hunk>)],
+    ) -> CommitRecord {
         CommitRecord {
             sha: format!("sha{ts}"),
             ts,
@@ -176,39 +179,164 @@ mod tests {
             subject: subject.to_string(),
             changes: files
                 .iter()
-                .map(|(p, add, del)| FileChange {
-                    added: *add,
-                    deleted: *del,
-                    head_path: (*p).to_string(),
-                    old_path: (*p).to_string(),
-                    new_path: (*p).to_string(),
+                .map(|(p, hunks)| {
+                    let added = hunks.iter().map(|h| h.new_count).sum();
+                    let deleted = hunks.iter().map(|h| h.old_count).sum();
+                    FileChange {
+                        added,
+                        deleted,
+                        head_path: (*p).to_string(),
+                        old_path: (*p).to_string(),
+                        new_path: (*p).to_string(),
+                        hunks: hunks.clone(),
+                    }
                 })
                 .collect(),
         }
     }
 
     #[test]
-    fn tracks_in_coupling_for_hubs_and_early_rework() {
+    fn tracks_in_coupling_and_exact_hunk_rework_without_unrelated_false_positives() {
         let day = 86_400;
         let commits = vec![
-            make_commit(1 * day, "a@x.com", "feat core", &[("hub.rs", 100, 0), ("leaf.rs", 20, 0)]),
-            make_commit(3 * day, "b@x.com", "fix hub bug", &[("hub.rs", 10, 40), ("leaf.rs", 5, 2)]),
-            make_commit(5 * day, "c@x.com", "update leaf", &[("hub.rs", 5, 0), ("leaf.rs", 8, 1)]),
-            make_commit(30 * day, "a@x.com", "touch hub only", &[("hub.rs", 20, 5)]),
-            make_commit(40 * day, "a@x.com", "touch hub again", &[("hub.rs", 15, 0)]),
-            make_commit(50 * day, "a@x.com", "touch hub 3", &[("hub.rs", 10, 0)]),
+            make_commit(
+                1 * day,
+                "a@x.com",
+                "feat core",
+                &[
+                    (
+                        "hub.rs",
+                        vec![Hunk {
+                            old_start: 100,
+                            old_count: 0,
+                            new_start: 101,
+                            new_count: 100,
+                        }],
+                    ),
+                    (
+                        "leaf.rs",
+                        vec![Hunk {
+                            old_start: 0,
+                            old_count: 0,
+                            new_start: 1,
+                            new_count: 20,
+                        }],
+                    ),
+                ],
+            ),
+            // Dia 3: borra 40 lineas dentro del rango recien agregado [101..200] -> 40 rework
+            // y tambien borra 25 lineas legacy en [10..34] -> 0 rework extra
+            make_commit(
+                3 * day,
+                "b@x.com",
+                "fix hub bug",
+                &[
+                    (
+                        "hub.rs",
+                        vec![
+                            Hunk {
+                                old_start: 10,
+                                old_count: 25,
+                                new_start: 10,
+                                new_count: 0,
+                            },
+                            Hunk {
+                                old_start: 110,
+                                old_count: 40,
+                                new_start: 85,
+                                new_count: 10,
+                            },
+                        ],
+                    ),
+                    (
+                        "leaf.rs",
+                        vec![Hunk {
+                            old_start: 5,
+                            old_count: 2,
+                            new_start: 5,
+                            new_count: 5,
+                        }],
+                    ),
+                ],
+            ),
+            make_commit(
+                5 * day,
+                "c@x.com",
+                "update leaf",
+                &[
+                    (
+                        "hub.rs",
+                        vec![Hunk {
+                            old_start: 1,
+                            old_count: 0,
+                            new_start: 2,
+                            new_count: 5,
+                        }],
+                    ),
+                    (
+                        "leaf.rs",
+                        vec![Hunk {
+                            old_start: 1,
+                            old_count: 1,
+                            new_start: 1,
+                            new_count: 8,
+                        }],
+                    ),
+                ],
+            ),
+            make_commit(
+                30 * day,
+                "a@x.com",
+                "touch hub only",
+                &[(
+                    "hub.rs",
+                    vec![Hunk {
+                        old_start: 1,
+                        old_count: 5,
+                        new_start: 1,
+                        new_count: 20,
+                    }],
+                )],
+            ),
+            make_commit(
+                40 * day,
+                "a@x.com",
+                "touch hub again",
+                &[(
+                    "hub.rs",
+                    vec![Hunk {
+                        old_start: 1,
+                        old_count: 0,
+                        new_start: 2,
+                        new_count: 15,
+                    }],
+                )],
+            ),
+            make_commit(
+                50 * day,
+                "a@x.com",
+                "touch hub 3",
+                &[(
+                    "hub.rs",
+                    vec![Hunk {
+                        old_start: 1,
+                        old_count: 0,
+                        new_start: 2,
+                        new_count: 10,
+                    }],
+                )],
+            ),
         ];
 
         let (signals, pairs) = aggregate_git_signals(&commits, 14, 3);
         let hub = signals.get("hub.rs").expect("hub presente");
         let leaf = signals.get("leaf.rs").expect("leaf presente");
 
-        // leaf cambio 3 veces y en el 100% arrastro a hub -> hub tiene in_coupled_partners == 1
         assert_eq!(hub.in_coupled_partners, 1);
         assert_eq!(hub.coupling_cochanges, 3);
         assert_eq!(hub.authors, 3);
         assert_eq!(hub.fix_commits, 1);
-        // 40 lineas borradas 2 dias despues de agregar 100 -> rework temprano == 40
+        // Solo las 40 lineas solapadas en [110..149] cuentan; las 25 legacy en [10..34] NO.
         assert_eq!(hub.early_rework_lines, 40);
         assert_eq!(leaf.out_coupled_partners, 1);
         assert_eq!(pairs.len(), 1);
