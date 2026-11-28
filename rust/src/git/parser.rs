@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
+use crate::git::rework::Hunk;
 use crate::git::{CommitRecord, FileChange};
 
 const RECORD_SEP: char = '\x1e';
@@ -13,40 +14,98 @@ fn normalize_git_path(raw: &str) -> String {
         .replace("//", "/")
 }
 
-/// Parsea el formato de `--find-renames --numstat` de git:
-/// - `src/{old.rs => new.rs}`
-/// - `old/path.py => new/path.py`
-/// - `plain/path.py`
-pub fn parse_rename(raw_path: &str) -> (String, String) {
-    let Some((left, right)) = raw_path.split_once(" => ") else {
-        let p = normalize_git_path(raw_path);
-        return (p.clone(), p);
-    };
-
-    if let (Some(open_idx), Some(close_idx)) = (raw_path.find('{'), raw_path.rfind('}')) {
-        if open_idx < close_idx {
-            let prefix = &raw_path[..open_idx];
-            let middle = &raw_path[open_idx + 1..close_idx];
-            let suffix = &raw_path[close_idx + 1..];
-            if let Some((old_mid, new_mid)) = middle.split_once(" => ") {
-                let old_p = normalize_git_path(&format!("{prefix}{old_mid}{suffix}"));
-                let new_p = normalize_git_path(&format!("{prefix}{new_mid}{suffix}"));
-                return (old_p, new_p);
-            }
+/// Parsea una cabecera `diff --git a/<old> b/<new>` manejando paths con comillas.
+fn parse_diff_git_header(line: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix("diff --git ")?;
+    // Formato estandar sin comillas: `a/foo.py b/bar.py`
+    if let Some(after_a) = rest.strip_prefix("a/") {
+        if let Some((old_p, new_p)) = after_a.split_once(" b/") {
+            return Some((normalize_git_path(old_p), normalize_git_path(new_p)));
         }
     }
-
-    (normalize_git_path(left), normalize_git_path(right))
+    // Formato con comillas (espacios o escapes): `"a/foo bar.py" "b/foo bar.py"`
+    if let Some(after_q) = rest.strip_prefix("\"a/") {
+        if let Some((old_p, tail)) = after_q.split_once("\" \"b/") {
+            let new_p = tail.strip_suffix('"').unwrap_or(tail);
+            return Some((normalize_git_path(old_p), normalize_git_path(new_p)));
+        }
+    }
+    None
 }
 
-/// Parsea la salida de `git log` (que viene de mas nuevo a mas viejo) resolviendo renames
-/// hacia HEAD y devuelve los commits ordenados cronologicamente (mas viejo -> mas nuevo).
-pub fn parse_git_log_output(stdout: &str) -> Vec<CommitRecord> {
+fn parse_range_token(tok: &str) -> Option<(usize, usize)> {
+    if let Some((s, c)) = tok.split_once(',') {
+        Some((s.parse().ok()?, c.parse().ok()?))
+    } else {
+        Some((tok.parse().ok()?, 1))
+    }
+}
+
+/// Parsea cabeceras unified diff: `@@ -old_start[,old_count] +new_start[,new_count] @@ ...`
+pub fn parse_hunk_header(line: &str) -> Option<Hunk> {
+    let rest = line.strip_prefix("@@ -")?;
+    let (range_part, _) = rest.split_once(" @@")?;
+    let (old_tok, new_tok) = range_part.split_once(" +")?;
+    let (old_start, old_count) = parse_range_token(old_tok)?;
+    let (new_start, new_count) = parse_range_token(new_tok)?;
+    Some(Hunk {
+        old_start,
+        old_count,
+        new_start,
+        new_count,
+    })
+}
+
+struct PendingFileDiff {
+    old_path: String,
+    new_path: String,
+    hunks: Vec<Hunk>,
+    is_binary: bool,
+}
+
+fn flush_pending(
+    pending: Option<PendingFileDiff>,
+    rename_to_head: &mut HashMap<String, String>,
+    out: &mut Vec<FileChange>,
+) {
+    let Some(f) = pending else {
+        return;
+    };
+    if f.is_binary {
+        return;
+    }
+
+    let head_path = rename_to_head
+        .get(&f.new_path)
+        .cloned()
+        .unwrap_or_else(|| f.new_path.clone());
+    if f.old_path != f.new_path {
+        rename_to_head.insert(f.old_path.clone(), head_path.clone());
+    }
+
+    let added: usize = f.hunks.iter().map(|h| h.new_count).sum();
+    let deleted: usize = f.hunks.iter().map(|h| h.old_count).sum();
+
+    out.push(FileChange {
+        added,
+        deleted,
+        head_path,
+        old_path: f.old_path,
+        new_path: f.new_path,
+        hunks: f.hunks,
+    });
+}
+
+/// Parsea la salida de `git log -p --unified=0 --find-renames` (mas nuevo -> mas viejo),
+/// resuelve renames hacia HEAD y devuelve commits en orden cronologico (mas viejo -> mas nuevo).
+/// Ignora las lineas de cuerpo (`+`/`-`) en O(1) y solo lee cabeceras `diff --git`, `rename`,
+/// y `@@ -a,b +c,d @@` para mantener el parser liviano y rapido.
+pub fn parse_git_patch_output(stdout: &str) -> Vec<CommitRecord> {
     let mut newest_first: Vec<CommitRecord> = Vec::new();
     let mut rename_to_head: HashMap<String, String> = HashMap::new();
 
     for block in stdout.split(RECORD_SEP) {
-        let block = block.trim();
+        let block = block.trim_start_matches(['\r', '\n']);
         if block.is_empty() {
             continue;
         }
@@ -68,42 +127,35 @@ pub fn parse_git_log_output(stdout: &str) -> Vec<CommitRecord> {
             continue;
         };
 
-        let mut changes = Vec::new();
+        let mut changes: Vec<FileChange> = Vec::new();
+        let mut current: Option<PendingFileDiff> = None;
+
         for line in lines {
-            if line.trim().is_empty() {
-                continue;
+            if line.starts_with("diff --git ") {
+                flush_pending(current.take(), &mut rename_to_head, &mut changes);
+                if let Some((old_p, new_p)) = parse_diff_git_header(line) {
+                    current = Some(PendingFileDiff {
+                        old_path: old_p,
+                        new_path: new_p,
+                        hunks: Vec::new(),
+                        is_binary: false,
+                    });
+                }
+            } else if let Some(ref mut cur) = current {
+                if let Some(old_r) = line.strip_prefix("rename from ") {
+                    cur.old_path = normalize_git_path(old_r);
+                } else if let Some(new_r) = line.strip_prefix("rename to ") {
+                    cur.new_path = normalize_git_path(new_r);
+                } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                    cur.is_binary = true;
+                } else if line.starts_with("@@ -") {
+                    if let Some(hunk) = parse_hunk_header(line) {
+                        cur.hunks.push(hunk);
+                    }
+                }
             }
-            let mut parts = line.splitn(3, '\t');
-            let (Some(add_s), Some(del_s), Some(raw_path)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            // Binarios salen como "-" en numstat; no tienen sentido para churn de lineas.
-            if add_s == "-" || del_s == "-" {
-                continue;
-            }
-            let (Ok(added), Ok(deleted)) = (add_s.parse::<usize>(), del_s.parse::<usize>()) else {
-                continue;
-            };
-
-            let (old_p, new_p) = parse_rename(raw_path);
-            let head_path = rename_to_head
-                .get(&new_p)
-                .cloned()
-                .unwrap_or_else(|| new_p.clone());
-            if old_p != new_p {
-                rename_to_head.insert(old_p.clone(), head_path.clone());
-            }
-
-            changes.push(FileChange {
-                added,
-                deleted,
-                head_path,
-                old_path: old_p,
-                new_path: new_p,
-            });
         }
+        flush_pending(current.take(), &mut rename_to_head, &mut changes);
 
         if !changes.is_empty() {
             newest_first.push(CommitRecord {
@@ -123,6 +175,8 @@ pub fn parse_git_log_output(stdout: &str) -> Vec<CommitRecord> {
 pub fn load_git_commits(repo_path: &Path, max_commits: usize) -> Result<Vec<CommitRecord>, String> {
     let pretty = format!("--pretty=format:{RECORD_SEP}%H|%ct|%ae|%s");
     let limit = format!("-n{max_commits}");
+    // Filtramos por extensiones soportadas directamente en git pathspec para no pagar
+    // el costo de generar diffs de lockfiles, docs o fixtures JSON.
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)
@@ -130,8 +184,13 @@ pub fn load_git_commits(repo_path: &Path, max_commits: usize) -> Result<Vec<Comm
         .arg(&limit)
         .arg("--no-merges")
         .arg("--find-renames")
+        .arg("--unified=0")
+        .arg("--no-color")
+        .arg("-p")
         .arg(&pretty)
-        .arg("--numstat")
+        .arg("--")
+        .arg("*.py")
+        .arg("*.rs")
         .output()
         .map_err(|e| format!("no se pudo ejecutar git log: {e}"))?;
 
@@ -141,7 +200,7 @@ pub fn load_git_commits(repo_path: &Path, max_commits: usize) -> Result<Vec<Comm
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_git_log_output(&stdout))
+    Ok(parse_git_patch_output(&stdout))
 }
 
 /// Rebobina los renames ocurridos en T2 para conocer el path exacto de cada archivo
@@ -184,8 +243,6 @@ pub fn list_changed_files(
 
     match head_ref {
         Some(head) => {
-            // Tres puntos (`base...head`) compara contra el merge-base real del branch,
-            // igual que un PR de GitHub, sin ruido de commits nuevos en main.
             cmd.arg(format!("{base_ref}...{head}"));
         }
         None => {
@@ -218,22 +275,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unwinds_chained_renames_to_head_and_back_to_past() {
-        // Commit mas nuevo renombra b.py -> c.py; commit mas viejo renombra a.py -> b.py
+    fn parses_hunk_headers_with_implicit_and_explicit_counts() {
+        assert_eq!(
+            parse_hunk_header("@@ -10,4 +12,7 @@ fn demo()"),
+            Some(Hunk {
+                old_start: 10,
+                old_count: 4,
+                new_start: 12,
+                new_count: 7,
+            })
+        );
+        assert_eq!(
+            parse_hunk_header("@@ -5 +5,0 @@"),
+            Some(Hunk {
+                old_start: 5,
+                old_count: 1,
+                new_start: 5,
+                new_count: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn unwinds_chained_renames_and_extracts_hunks() {
         let raw = format!(
-            "{sep}sha2|200|dev@x.com|rename b to c\n1\t1\tsrc/{{b.py => c.py}}\n\
-             {sep}sha1|100|dev@x.com|rename a to b\n5\t0\tsrc/{{a.py => b.py}}\n",
+            "{sep}sha2|200|dev@x.com|rename b to c\n\
+             diff --git a/src/b.py b/src/c.py\n\
+             similarity index 90%\n\
+             rename from src/b.py\n\
+             rename to src/c.py\n\
+             @@ -1,2 +1,3 @@\n\
+             -old\n\
+             +new1\n\
+             +new2\n\
+             {sep}sha1|100|dev@x.com|rename a to b\n\
+             diff --git a/src/a.py b/src/b.py\n\
+             rename from src/a.py\n\
+             rename to src/b.py\n\
+             @@ -0,0 +1,5 @@\n\
+             +a\n",
             sep = RECORD_SEP
         );
-        let commits = parse_git_log_output(&raw);
+        let commits = parse_git_patch_output(&raw);
         assert_eq!(commits.len(), 2);
-        // En orden cronologico, ambos cambios deben apuntar al path final src/c.py
         assert_eq!(commits[0].sha, "sha1");
         assert_eq!(commits[0].changes[0].head_path, "src/c.py");
+        assert_eq!(commits[0].changes[0].added, 5);
+        assert_eq!(commits[0].changes[0].hunks.len(), 1);
+
         assert_eq!(commits[1].sha, "sha2");
         assert_eq!(commits[1].changes[0].head_path, "src/c.py");
+        assert_eq!(commits[1].changes[0].deleted, 2);
+        assert_eq!(commits[1].changes[0].added, 3);
 
-        // Si T2 contiene solo sha2, al final de T1 el archivo se llamaba src/b.py
         let past = map_head_paths_to_past(&["src/c.py".to_string()], &commits[1..]);
         assert_eq!(past.get("src/c.py").map(String::as_str), Some("src/b.py"));
     }
