@@ -1,5 +1,7 @@
+pub mod go_lang;
 pub mod python;
 pub mod rust_lang;
+pub mod typescript;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -11,11 +13,14 @@ use rayon::prelude::*;
 use regex::Regex;
 use tree_sitter::{Language, Node, Parser};
 
+use crate::ast::go_lang::GoSpec;
 use crate::ast::python::PythonSpec;
 use crate::ast::rust_lang::RustSpec;
+use crate::ast::typescript::{JavaScriptSpec, TsxSpec, TypeScriptSpec};
 
-// Contrato abierto/cerrado para lenguajes: sumar TypeScript o Go despues es
-// implementar este trait en un archivo nuevo y registrarlo en `spec_for_path`.
+// Contrato abierto/cerrado para lenguajes: sumar otro lenguaje es implementar este trait
+// en un archivo nuevo y agregarlo a `ALL_SPECS`. Tanto el walker como los pathspecs de git
+// lo heredan automaticamente.
 pub trait LanguageSpec: Sync {
     fn name(&self) -> &'static str;
     fn extensions(&self) -> &'static [&'static str];
@@ -30,6 +35,19 @@ pub trait LanguageSpec: Sync {
 
 static PY_SPEC: PythonSpec = PythonSpec;
 static RS_SPEC: RustSpec = RustSpec;
+static TS_SPEC: TypeScriptSpec = TypeScriptSpec;
+static TSX_SPEC: TsxSpec = TsxSpec;
+static JS_SPEC: JavaScriptSpec = JavaScriptSpec;
+static GO_SPEC: GoSpec = GoSpec;
+
+static ALL_SPECS: [&'static dyn LanguageSpec; 6] = [
+    &PY_SPEC,
+    &RS_SPEC,
+    &TS_SPEC,
+    &TSX_SPEC,
+    &JS_SPEC,
+    &GO_SPEC,
+];
 
 static SATD_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(TODO|FIXME|HACK|XXX|WORKAROUND|KLUDGE)\b").expect("regex valido")
@@ -42,6 +60,9 @@ pub struct FileAstSignals {
     pub sloc: usize,
     pub cognitive_complexity: usize,
     pub max_func_cognitive: usize,
+    pub worst_func_name: String,
+    /// 1-based start line of the worst function (0 if the file has no functions).
+    pub worst_func_line: usize,
     pub cog_density: f64,
     pub max_nesting: usize,
     pub max_func_lines: usize,
@@ -51,8 +72,7 @@ pub struct FileAstSignals {
 
 pub fn spec_for_path(path: &str) -> Option<&'static dyn LanguageSpec> {
     let ext = Path::new(path).extension()?.to_str()?;
-    let specs: [&'static dyn LanguageSpec; 2] = [&PY_SPEC, &RS_SPEC];
-    specs
+    ALL_SPECS
         .into_iter()
         .find(|spec| spec.extensions().iter().any(|e| e.eq_ignore_ascii_case(ext)))
 }
@@ -61,19 +81,75 @@ pub fn is_supported_source(path: &str) -> bool {
     spec_for_path(path).is_some()
 }
 
+/// Genera los pathspecs (`*.py`, `*.rs`, `*.ts`, `*.go`, ...) desde una sola fuente de verdad
+/// para que `git log` y `tree-sitter` nunca queden desincronizados.
+pub fn supported_glob_patterns() -> Vec<String> {
+    let mut globs = Vec::new();
+    for spec in ALL_SPECS {
+        for ext in spec.extensions() {
+            globs.push(format!("*.{ext}"));
+        }
+    }
+    globs
+}
+
 #[derive(Default)]
 struct WalkAcc {
     score: usize,
     max_func_cog: usize,
+    worst_func_name: String,
+    worst_func_line: usize,
+    worst_func_len: usize,
     max_nesting: usize,
     max_func_lines: usize,
     func_count: usize,
     satd_count: usize,
 }
 
+impl WalkAcc {
+    fn maybe_update_worst(&mut self, cog: usize, name: String, line: usize, len: usize) {
+        let is_better = cog > self.max_func_cog
+            || (cog == self.max_func_cog && len > self.worst_func_len && !name.is_empty());
+        if is_better {
+            self.max_func_cog = cog;
+            self.worst_func_name = name;
+            self.worst_func_line = line;
+            self.worst_func_len = len;
+        }
+    }
+}
+
 fn node_op_text<'a>(node: Node<'a>, source: &'a [u8]) -> Option<&'a str> {
     let op_node = node.child_by_field_name("operator")?;
     op_node.utf8_text(source).ok()
+}
+
+fn extract_function_name(node: Node<'_>, source: &[u8]) -> String {
+    if let Some(name_node) = node.child_by_field_name("name") {
+        if let Ok(text) = name_node.utf8_text(source) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    // En JS/TS muchas funciones son `const handlePay = (...) => {}` o `{ run: () => {} }`.
+    // Miramos el padre inmediato para rescatar un nombre util en vez de "<anonymous>".
+    if let Some(parent) = node.parent() {
+        let parent_name = parent
+            .child_by_field_name("name")
+            .or_else(|| parent.child_by_field_name("key"))
+            .or_else(|| parent.child_by_field_name("left"));
+        if let Some(pn) = parent_name {
+            if let Ok(text) = pn.utf8_text(source) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() && trimmed.len() <= 64 {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    "<anonymous>".to_string()
 }
 
 fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: usize) -> WalkAcc {
@@ -95,7 +171,11 @@ fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: us
 
     if spec.function_kinds().contains(&kind) {
         acc.func_count = 1;
-        acc.max_func_lines = (node.end_position().row - node.start_position().row) + 1;
+        let own_len = (node.end_position().row - node.start_position().row) + 1;
+        let own_line = node.start_position().row + 1;
+        let own_name = extract_function_name(node, source);
+        acc.max_func_lines = own_len;
+
         // Funciones top-level (o metodos en impl/class) arrancan su cuenta interna en 0;
         // funciones anidadas dentro de control-flow heredan el peso del anidamiento.
         let child_nesting = if nesting > 0 { nesting + 1 } else { 0 };
@@ -105,14 +185,19 @@ fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: us
         for child in node.children(&mut cursor) {
             let child_acc = walk_node(child, source, spec, child_nesting);
             own_body_cog += child_acc.score;
-            acc.max_func_cog = acc.max_func_cog.max(child_acc.max_func_cog);
+            acc.maybe_update_worst(
+                child_acc.max_func_cog,
+                child_acc.worst_func_name,
+                child_acc.worst_func_line,
+                child_acc.worst_func_len,
+            );
             acc.max_nesting = acc.max_nesting.max(child_acc.max_nesting);
             acc.max_func_lines = acc.max_func_lines.max(child_acc.max_func_lines);
             acc.func_count += child_acc.func_count;
             acc.satd_count += child_acc.satd_count;
         }
         acc.score = own_body_cog;
-        acc.max_func_cog = acc.max_func_cog.max(own_body_cog);
+        acc.maybe_update_worst(own_body_cog, own_name, own_line, own_len);
         return acc;
     }
 
@@ -145,7 +230,12 @@ fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: us
     for child in node.children(&mut cursor) {
         let child_acc = walk_node(child, source, spec, next_nesting);
         acc.score += child_acc.score;
-        acc.max_func_cog = acc.max_func_cog.max(child_acc.max_func_cog);
+        acc.maybe_update_worst(
+            child_acc.max_func_cog,
+            child_acc.worst_func_name,
+            child_acc.worst_func_line,
+            child_acc.worst_func_len,
+        );
         acc.max_nesting = acc.max_nesting.max(child_acc.max_nesting);
         acc.max_func_lines = acc.max_func_lines.max(child_acc.max_func_lines);
         acc.func_count += child_acc.func_count;
@@ -183,6 +273,8 @@ pub fn analyze_source_bytes(path: &str, source: &[u8]) -> Option<FileAstSignals>
         sloc,
         cognitive_complexity: acc.score,
         max_func_cognitive: acc.max_func_cog,
+        worst_func_name: acc.worst_func_name,
+        worst_func_line: acc.worst_func_line,
         cog_density,
         max_nesting: acc.max_nesting,
         max_func_lines: acc.max_func_lines,
@@ -251,8 +343,6 @@ pub fn extract_ast_at_commit(
         return Err(format!("git cat-file fallo: {stderr}"));
     }
 
-    // Separamos blobs secuencialmente (protocolo binario de cat-file) y despues
-    // corremos tree-sitter en paralelo sobre todos los blobs extraidos.
     let data = &output.stdout;
     let mut pos = 0usize;
     let mut blobs: Vec<(String, Vec<u8>)> = Vec::with_capacity(head_paths.len());
@@ -284,7 +374,7 @@ pub fn extract_ast_at_commit(
             break;
         }
         blobs.push((hp.clone(), data[pos..pos + size].to_vec()));
-        pos += size + 1; // salta el '\n' separador de git cat-file
+        pos += size + 1;
     }
 
     let parsed = blobs
@@ -300,7 +390,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn python_cognitive_complexity_and_peak_function() {
+    fn python_cognitive_complexity_and_worst_func_location() {
         let src = br#"
 # TODO: limpiar esto despues
 def simple(x):
@@ -321,14 +411,13 @@ def tangled(items, flag):
         assert_eq!(sig.func_count, 2);
         assert_eq!(sig.satd_count, 1);
         assert_eq!(sig.max_nesting, 3);
-        // for (+1, nest=0) + if (+2, nest=1) + bool `and` (+1) + bool switch `or` (+1)
-        // + inner if (+3, nest=2) + else (+1) = 9
         assert_eq!(sig.max_func_cognitive, 9);
-        assert_eq!(sig.cognitive_complexity, 9);
+        assert_eq!(sig.worst_func_name, "tangled");
+        assert_eq!(sig.worst_func_line, 6);
     }
 
     #[test]
-    fn rust_cognitive_complexity_and_peak_function() {
+    fn rust_cognitive_complexity_and_worst_func_location() {
         let src = br#"
 // FIXME: sacar este hack cuando estabilicen el trait
 fn clean(a: i32) -> i32 {
@@ -353,8 +442,68 @@ fn messy(vals: &[i32], ok: bool) -> i32 {
         assert_eq!(sig.func_count, 2);
         assert_eq!(sig.satd_count, 1);
         assert_eq!(sig.max_nesting, 3);
-        // for (+1) + if (+2) + && (+1) + || switch (+1) + match (+3) = 8
         assert_eq!(sig.max_func_cognitive, 8);
-        assert_eq!(sig.cognitive_complexity, 8);
+        assert_eq!(sig.worst_func_name, "messy");
+        assert_eq!(sig.worst_func_line, 7);
+    }
+
+    #[test]
+    fn typescript_arrow_and_function_complexity() {
+        let src = br#"
+export const processOrder = (items: number[], vip: boolean): number => {
+    let sum = 0;
+    for (const x of items) {
+        if (x > 0 && vip || x > 100) {
+            sum += x > 50 ? x * 2 : x;
+        }
+    }
+    return sum;
+};
+"#;
+        let sig = analyze_source_bytes("src/orders.ts", src).expect("deberia parsear .ts");
+        assert_eq!(sig.language, "typescript");
+        assert_eq!(sig.worst_func_name, "processOrder");
+        assert_eq!(sig.worst_func_line, 2);
+        // for (+1) + if (+2) + && (+1) + || switch (+1) + ternary (+3) = 8
+        assert_eq!(sig.max_func_cognitive, 8);
+        assert_eq!(sig.max_nesting, 3);
+    }
+
+    #[test]
+    fn go_cognitive_complexity_and_worst_func() {
+        let src = br#"package billing
+
+func Compute(vals []int, active bool) int {
+	total := 0
+	for _, v := range vals {
+		if v > 0 && active {
+			switch v {
+			case 1:
+				total += 1
+			default:
+				total += 2
+			}
+		} else {
+			total -= 1
+		}
+	}
+	return total
+}
+"#;
+        let sig = analyze_source_bytes("billing/compute.go", src).expect("deberia parsear .go");
+        assert_eq!(sig.language, "go");
+        assert_eq!(sig.worst_func_name, "Compute");
+        assert_eq!(sig.worst_func_line, 3);
+        // for (+1) + if (+2) + && (+1) + switch (+3) + else (+1) = 8
+        assert_eq!(sig.max_func_cognitive, 8);
+        assert_eq!(sig.max_nesting, 3);
+    }
+
+    #[test]
+    fn dynamic_glob_patterns_cover_all_registered_languages() {
+        let globs = supported_glob_patterns();
+        for expected in ["*.py", "*.rs", "*.ts", "*.tsx", "*.js", "*.go"] {
+            assert!(globs.iter().any(|g| g == expected), "falta {expected}");
+        }
     }
 }

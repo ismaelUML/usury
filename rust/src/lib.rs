@@ -21,6 +21,10 @@ mod py_bindings {
         pub language: String,
         pub commits: usize,
         pub churn_lines: usize,
+        pub decayed_commits: f64,
+        pub decayed_churn: f64,
+        pub decayed_fixes: f64,
+        pub decayed_cochanges: f64,
         pub authors: usize,
         pub fix_commits: usize,
         pub fix_ratio: f64,
@@ -29,10 +33,13 @@ mod py_bindings {
         pub out_coupled_partners: usize,
         pub in_coupled_partners: usize,
         pub coupling_cochanges: usize,
+        pub cross_boundary_cochanges: usize,
         pub coupling_max_in_conf: f64,
         pub sloc: usize,
         pub cognitive_complexity: usize,
         pub max_func_cognitive: usize,
+        pub worst_func_name: String,
+        pub worst_func_line: usize,
         pub cog_density: f64,
         pub max_nesting: usize,
         pub max_func_lines: usize,
@@ -47,6 +54,10 @@ mod py_bindings {
                 language: a.language.clone(),
                 commits: g.commits,
                 churn_lines: g.churn_lines,
+                decayed_commits: g.decayed_commits,
+                decayed_churn: g.decayed_churn,
+                decayed_fixes: g.decayed_fixes,
+                decayed_cochanges: g.decayed_cochanges,
                 authors: g.authors,
                 fix_commits: g.fix_commits,
                 fix_ratio: g.fix_ratio,
@@ -55,10 +66,13 @@ mod py_bindings {
                 out_coupled_partners: g.out_coupled_partners,
                 in_coupled_partners: g.in_coupled_partners,
                 coupling_cochanges: g.coupling_cochanges,
+                cross_boundary_cochanges: g.cross_boundary_cochanges,
                 coupling_max_in_conf: g.coupling_max_in_conf,
                 sloc: a.sloc,
                 cognitive_complexity: a.cognitive_complexity,
                 max_func_cognitive: a.max_func_cognitive,
+                worst_func_name: a.worst_func_name.clone(),
+                worst_func_line: a.worst_func_line,
                 cog_density: a.cog_density,
                 max_nesting: a.max_nesting,
                 max_func_lines: a.max_func_lines,
@@ -76,6 +90,7 @@ mod py_bindings {
         pub co_changes: usize,
         pub confidence_a_to_b: f64,
         pub confidence_b_to_a: f64,
+        pub cross_boundary: bool,
     }
 
     impl From<CouplingPair> for PyCouplingPair {
@@ -86,6 +101,7 @@ mod py_bindings {
                 co_changes: p.co_changes,
                 confidence_a_to_b: p.confidence_a_to_b,
                 confidence_b_to_a: p.confidence_b_to_a,
+                cross_boundary: p.cross_boundary,
             }
         }
     }
@@ -136,6 +152,8 @@ mod py_bindings {
         pub after_sloc: Option<usize>,
         pub before_max_func_cog: Option<usize>,
         pub after_max_func_cog: Option<usize>,
+        pub after_worst_func_name: Option<String>,
+        pub after_worst_func_line: Option<usize>,
         pub before_cog: Option<usize>,
         pub after_cog: Option<usize>,
         pub before_max_nesting: Option<usize>,
@@ -155,10 +173,12 @@ mod py_bindings {
         min_commits: usize,
         rework_days: u64,
         min_co_changes: usize,
+        half_life_days: f64,
         include_tests: bool,
     ) -> PyRepoSnapshot {
         let started = Instant::now();
-        let (git_map, pairs) = aggregate_git_signals(commits, rework_days, min_co_changes);
+        let (git_map, pairs) =
+            aggregate_git_signals(commits, rework_days, min_co_changes, half_life_days);
 
         let candidates: Vec<String> = git_map
             .iter()
@@ -192,6 +212,7 @@ mod py_bindings {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_backtest(
         path: &Path,
         commits: &[crate::git::CommitRecord],
@@ -199,6 +220,7 @@ mod py_bindings {
         rework_days: u64,
         split_ratio: f64,
         min_co_changes: usize,
+        half_life_days: f64,
         include_tests: bool,
     ) -> Result<PyBacktestData, String> {
         let started = Instant::now();
@@ -225,8 +247,10 @@ mod py_bindings {
             .unwrap_or_default();
         let split_ts = t1_commits.last().map_or(0, |c| c.ts);
 
-        let (t1_git, _) = aggregate_git_signals(t1_commits, rework_days, min_co_changes);
-        let (t2_git, _) = aggregate_git_signals(t2_commits, rework_days, min_co_changes);
+        let (t1_git, _) =
+            aggregate_git_signals(t1_commits, rework_days, min_co_changes, half_life_days);
+        // En T2 medimos ground truth futuro puro sin decay
+        let (t2_git, _) = aggregate_git_signals(t2_commits, rework_days, min_co_changes, 0.0);
 
         let candidates: Vec<String> = t1_git
             .iter()
@@ -267,7 +291,8 @@ mod py_bindings {
     }
 
     #[pyfunction]
-    #[pyo3(signature = (repo_path, max_commits=2500, min_commits=3, rework_days=14, min_co_changes=3, include_tests=false))]
+    #[pyo3(signature = (repo_path, max_commits=2500, min_commits=3, rework_days=14, min_co_changes=3, half_life_days=180.0, include_tests=false))]
+    #[allow(clippy::too_many_arguments)]
     fn analyze_repo(
         py: Python<'_>,
         repo_path: &str,
@@ -275,6 +300,7 @@ mod py_bindings {
         min_commits: usize,
         rework_days: u64,
         min_co_changes: usize,
+        half_life_days: f64,
         include_tests: bool,
     ) -> PyResult<PyRepoSnapshot> {
         let path = Path::new(repo_path).to_path_buf();
@@ -287,6 +313,7 @@ mod py_bindings {
                 min_commits,
                 rework_days,
                 min_co_changes,
+                half_life_days,
                 include_tests,
             );
             snap.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -295,7 +322,8 @@ mod py_bindings {
     }
 
     #[pyfunction]
-    #[pyo3(signature = (repo_path, max_commits=2500, min_commits=3, rework_days=14, split_ratio=0.55, min_co_changes=3, include_tests=false))]
+    #[pyo3(signature = (repo_path, max_commits=2500, min_commits=3, rework_days=14, split_ratio=0.55, min_co_changes=3, half_life_days=180.0, include_tests=false))]
+    #[allow(clippy::too_many_arguments)]
     fn backtest_repo(
         py: Python<'_>,
         repo_path: &str,
@@ -304,6 +332,7 @@ mod py_bindings {
         rework_days: u64,
         split_ratio: f64,
         min_co_changes: usize,
+        half_life_days: f64,
         include_tests: bool,
     ) -> PyResult<PyBacktestData> {
         let path = Path::new(repo_path).to_path_buf();
@@ -317,6 +346,7 @@ mod py_bindings {
                 rework_days,
                 split_ratio,
                 min_co_changes,
+                half_life_days,
                 include_tests,
             )
             .map_err(PyRuntimeError::new_err)?;
@@ -325,9 +355,9 @@ mod py_bindings {
         })
     }
 
-    /// Corre snapshot + backtest compartiendo un unico `git log`, bajando el tiempo a la mitad.
     #[pyfunction]
-    #[pyo3(signature = (repo_path, max_commits=2500, min_commits=3, rework_days=14, split_ratio=0.55, min_co_changes=3, include_tests=false))]
+    #[pyo3(signature = (repo_path, max_commits=2500, min_commits=3, rework_days=14, split_ratio=0.55, min_co_changes=3, half_life_days=180.0, include_tests=false))]
+    #[allow(clippy::too_many_arguments)]
     fn analyze_with_backtest(
         py: Python<'_>,
         repo_path: &str,
@@ -336,6 +366,7 @@ mod py_bindings {
         rework_days: u64,
         split_ratio: f64,
         min_co_changes: usize,
+        half_life_days: f64,
         include_tests: bool,
     ) -> PyResult<PyFullAnalysis> {
         let path = Path::new(repo_path).to_path_buf();
@@ -348,6 +379,7 @@ mod py_bindings {
                 min_commits,
                 rework_days,
                 min_co_changes,
+                half_life_days,
                 include_tests,
             );
             let backtest = build_backtest(
@@ -357,6 +389,7 @@ mod py_bindings {
                 rework_days,
                 split_ratio,
                 min_co_changes,
+                half_life_days,
                 include_tests,
             )
             .map_err(PyRuntimeError::new_err)?;
@@ -368,7 +401,6 @@ mod py_bindings {
         })
     }
 
-    /// Calcula que archivos cambiaron en un diff y el delta real de complejidad AST (antes vs despues).
     #[pyfunction]
     #[pyo3(signature = (repo_path, base_ref, head_ref=None, include_tests=false))]
     fn diff_repo_ast(
@@ -416,6 +448,8 @@ mod py_bindings {
                     after_sloc: a.map(|x| x.sloc),
                     before_max_func_cog: b.map(|x| x.max_func_cognitive),
                     after_max_func_cog: a.map(|x| x.max_func_cognitive),
+                    after_worst_func_name: a.map(|x| x.worst_func_name.clone()),
+                    after_worst_func_line: a.map(|x| x.worst_func_line),
                     before_cog: b.map(|x| x.cognitive_complexity),
                     after_cog: a.map(|x| x.cognitive_complexity),
                     before_max_nesting: b.map(|x| x.max_nesting),
