@@ -4,8 +4,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust + Python](https://img.shields.io/badge/Core-Rust%20%2B%20PyO3%20%28abi3%29-orange.svg)](#architecture)
 
-> **Evidence-calibrated technical debt engine.**  
-> Rust core (`PyO3` + `tree-sitter` + `rayon`) + leak-free T1 -> T2 self-backtesting in Python.
+> **Self-auditing, evidence-calibrated technical debt engine.**  
+> Rust core (`PyO3` + `tree-sitter` + `rayon`) + rolling out-of-sample validation (`T1 -> T2 -> T3`) in Python.
 
 ![Usury offline HTML ledger report on BurntSushi/ripgrep](docs/assets/report-ripgrep.png)
 
@@ -14,33 +14,35 @@
 ## Why Usury Exists
 
 Most technical debt tools fail developers for two reasons:
-1. **Universal static thresholds** (SonarQube-style): an AST score alone does not predict where real bugs and rework happen.
-2. **Metric theater** (invented "remediation hours" or "TDR predictions 6 months out"): fake precision destroys trust the first time it disagrees with reality.
+1. **Unvalidated rules**: static thresholds and composite scores rarely prove whether their top alerts actually predict future maintenance pain in *your* codebase.
+2. **Metric theater**: invented "remediation hours" or "6-month TDR forecasts" destroy trust the first time they disagree with reality.
 
-**Usury** replaces static rules with **per-repository empirical calibration**:
+**Usury** focuses on **transparent, self-auditing prioritization**:
 - Runs **100% offline in ~1 second** on any local Git repository — no server, no database, no accounts.
-- Automatically splits your commit history into **Past (T1) -> Future (T2)**, reads historical AST snapshots at the exact split commit via `git cat-file --batch` (**zero temporal leakage**), and measures which of **4 orthogonal pillars** actually predicted future bug fixes and early rework in *your* codebase:
+- Uses **rolling-origin out-of-sample validation (`T1 -> T2` fit, `T2 -> T3` test)**: fits weights for 4 pillars on `T1 -> T2` using historical AST snapshots (`git cat-file --batch`), freezes those weights, and evaluates strictly out-of-sample on unseen `T3` commits against **5 explicit baselines** (Random 20%, LOC-only, Static AST, Churn-only, and Fixed Global Prior) with **95% bootstrap confidence intervals**:
   1. **Movement** (time-decayed `churn` + `commits`)
   2. **Complexity Peak** (pinpointed `worst_func_name:line` + `max_func_cognitive` + `sloc` via `tree-sitter`)
-  3. **Social Friction** (author fragmentation)
+  3. **Social Friction** (author fragmentation; automatically disabled in single-maintainer repos where top author >= 75% of commits)
   4. **Blast Radius** (incoming temporal change-coupling + cross-boundary co-change load)
 - Tracks **exact hunk-level early rework** in Rust (`rust/src/git/rework.rs`): parses unified-0 diff hunks (`@@ -a,b +c,d @@`) and maintains line-interval coordinates across commits so deleting unrelated legacy lines elsewhere in a file produces zero false rework.
-- Applies configurable **exponential time decay** (`--half-life-days 180`, `0` to disable) so old refactored modules cool down naturally while currently unstable files surface first.
-- Uses **Empirical Bayes shrinkage** toward a conservative prior so small repos do not overfit noise — and **audits itself openly** on every run by printing its own `Top 20% future bug capture` rate.
+- Prints every baseline and caveat openly — including when a simpler baseline ties or edges ahead on raw Top-20% capture, and disclosing prominently that "bug fixes" are inferred from commit-message keywords (`fix`, `bug`, `revert`, `regression`), not SZZ root-cause tracing.
 
 ---
 
-## Real Empirical Benchmarks (Zero Configuration)
+## Real Rolling Out-of-Sample Benchmarks (`T1 -> T2` fit, `T2 -> T3` test)
 
-Reproducible via `python scripts/bench.py --half-life-days 180 <repo1> <repo2> ...` (Windows x64 MSVC release build, `--max-commits 2500`, exact hunk-level rework):
+Reproducible via `python scripts/bench.py <repo1> <repo2> ...` (Windows x64 MSVC release build, `--max-commits 2500`, `--half-life-days 180`):
 
-| Repository | Language | Commits | Tracked Files | Rust Core (ms) | Backtest T1 -> T2 (rho) | Top 20% Future Bug Capture | Median 14d Rework |
-|---|---|---:|---:|---:|---:|---:|---:|
-| **pallets/flask** | Python | 2,005 | 24 | **1,156.9 ms** | `+0.85` | **55.5%** | 7.7% |
-| **pallets/werkzeug** | Python | 2,500 | 53 | **1,611.5 ms** | `+0.59` *(+0.73 at hl=0)* | **27.0%** | 6.7% |
-| **BurntSushi/ripgrep** | Rust | 1,166 | 78 | **1,149.4 ms** | `+0.54` | **32.4%** | 0.4% |
+| Repository | Core (ms) | Held-out N (T3) | OOS rho [95% CI] | Usury [95% CI] (Lift vs 20%) | Fixed Prior | Churn Only | Static AST | LOC Only |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **pallets/flask** *(Python)* | 1,059 | 19 | `+0.77 [+0.42,+0.93]` | **54.8%** `[34-77%]` (**2.7x**) | 54.8% | 52.4% | 56.0% | 61.9% |
+| **pallets/werkzeug** *(Python)* | 1,364 | 29 | `+0.59 [+0.21,+0.90]` | **35.5%** `[22-46%]` (**1.8x**) | 35.5% | 26.3% | 34.2% | 34.2% |
+| **BurntSushi/ripgrep** *(Rust)* | 943 | 58 | `+0.62 [+0.43,+0.75]` | **49.4%** `[37-65%]` (**2.5x**) | 49.4% | 43.4% | 51.8% | 42.2% |
 
-Nobody configured weights for Flask vs. ripgrep: Usury learned from each repository's own commit history that coupling and multi-author coordination drive pain in Flask while peak function complexity (`tokens_to_regex:713`, `next:1218`, `matched_ignore:590`) drives pain in ripgrep.
+**What these numbers honestly show:**
+- Across all three repositories, the lower bound of Usury's 95% bootstrap CI stays strictly above the 20% random baseline (`1.8x` to `2.7x` lift).
+- On small-to-medium repositories (`N = 19..58`), Empirical Bayes shrinkage intentionally keeps calibrated weights close to the fixed prior to prevent overfitting — so Usury calibrated matches the fixed prior on raw Top-20% capture, and simpler baselines like Static AST or LOC remain within the 95% CI.
+- The practical value of Usury over LOC or Static AST alone is that it pairs comparable or stronger defect-capture lift with **actionable diagnostics** that single metrics miss: exact function pinpointing (`next:1218`, `from_low_args:117`, `tokens_to_regex:713`), cross-boundary temporal coupling (`hiargs.rs <-> ban.rs`), exact hunk-level rework, and PR-time forgotten co-change detection (`usury diff`).
 
 <details>
 <summary>Preview: Usury offline report on pallets/flask (Python)</summary>
@@ -53,11 +55,11 @@ Nobody configured weights for Flask vs. ripgrep: Usury learned from each reposit
 
 ## Features
 
-- **`usury analyze <repo>`**: auto-calibrates weights via T1 -> T2 backtest, pinpoints the exact worst function and line (`fn:line`), flags cross-boundary temporal coupling, and supports `--half-life-days`.
-- **`usury analyze <repo> --html report.html`**: exports a single **100% offline HTML ledger report** (zero CDN links, light & dark modes) with action-first Priority Ledger, Risk Quadrants, force-relaxed Temporal Coupling graph, searchable module table, and click-to-inspect exact 4-pillar score math.
-- **`usury analyze <repo> --github owner/repo`**: optionally ingests merged PR review friction (`CHANGES_REQUESTED` + review threads via GitHub GraphQL with 24h local cache) and blends T2 PR friction into the calibration without temporal leakage.
-- **`usury diff <repo> --base main --head HEAD`**: PR / branch companion that reports touched hotspots, exact `max_func_cognitive` AST deltas (before vs after), and **forgotten temporal co-change partners** (`--format markdown` for GitHub Actions PR comments, `--fail-on-regression` for optional CI gating).
-- **`usury backtest <repo>`**: full audit of how well T1 predictions matched actual T2 bug fixes and rework.
+- **`usury analyze <repo>`**: runs rolling out-of-sample self-audit against 5 baselines with 95% bootstrap CIs, pinpoints the exact worst function and line (`fn:line`), flags cross-boundary temporal coupling, and supports `--half-life-days`.
+- **`usury analyze <repo> --html report.html`**: exports a single **100% offline HTML ledger report** (zero CDN links, light & dark modes) with baseline comparison bars, Priority Ledger cards with 4-pillar mini-bars and tailored advice, collision-free Risk Quadrants, Temporal Coupling network, searchable module table, and click-to-inspect exact score math.
+- **`usury analyze <repo> --github owner/repo`**: optionally ingests merged PR review friction (`CHANGES_REQUESTED` + review threads via GitHub GraphQL with 24h local cache) and blends PR friction into evaluation without temporal leakage.
+- **`usury diff <repo> --base main --head HEAD`**: PR / branch companion reporting touched hotspots, exact `max_func_cognitive` AST deltas (before vs after), and **forgotten temporal co-change partners** (`--format markdown` for GitHub Actions PR comments, `--fail-on-regression` for optional CI gating).
+- **`usury backtest <repo>`**: full rolling out-of-sample audit table.
 - **`.usury.toml`**: ignore generated files and tag `essential_modules` (e.g. `payments`, `auth`) whose strict review rigor is *essential domain risk*, not accidental debt.
 
 ---
@@ -73,13 +75,13 @@ Nobody configured weights for Flask vs. ripgrep: Usury learned from each reposit
 |  +-- ast/            Parallel tree-sitter + rayon                    |
 |      |-- LanguageSpec trait: Python, Rust, TS/TSX, JS/JSX, Go        |
 |      |-- Worst-function pinpointing (name + 1-based start line)      |
-|      +-- git cat-file --batch historical AST snapshots (no leakage)  |
+|      +-- git cat-file --batch historical AST snapshots (T1, T1+T2)   |
 +----------------------------------+-----------------------------------+
                                    | coarse-grained PyO3 structs
                                    v
 +----------------------------------------------------------------------+
 | Python Layer (usury)                                                 |
-|  |-- calibration.py      4-pillar T1->T2 Empirical Bayes shrinkage   |
+|  |-- calibration.py      Rolling T1->T2->T3 OOS, baselines, 95% CIs  |
 |  |-- github_evidence.py  Optional GraphQL PR review friction + cache |
 |  |-- diff.py             PR impact, AST deltas, forgotten co-changes |
 |  |-- report_html.py      Offline self-contained interactive ledger   |
@@ -106,8 +108,7 @@ Nobody configured weights for Flask vs. ripgrep: Usury learned from each reposit
 git clone https://github.com/ismaelUML/usury.git
 cd usury
 
-uv venv --python 3.13
-uv pip install numpy rich scipy typer maturin pytest ruff
+uv sync --frozen --extra dev --no-install-project --no-build
 
 # Run native Rust tests
 cargo test
@@ -128,17 +129,17 @@ usury analyze path/to/repo --html report.html
 # 2. Tune recency decay (default: 180-day half-life; pass 0 to disable)
 usury analyze path/to/repo --half-life-days 365
 
-# 3. Enrich T1->T2 calibration with real GitHub PR review friction (set GITHUB_TOKEN for GraphQL)
+# 3. Enrich calibration with real GitHub PR review friction (set GITHUB_TOKEN for GraphQL)
 usury analyze path/to/repo --github owner/repo --max-prs 150
 
 # 4. Inspect a PR / branch diff (terminal table or GitHub Actions Markdown)
 usury diff path/to/repo --base main --head HEAD
 usury diff path/to/repo --base main --head HEAD --format markdown
 
-# 5. Audit Usury's own historical prediction accuracy on your repo
+# 5. Audit Usury's rolling out-of-sample accuracy against all baselines
 usury backtest path/to/repo
 
-# 6. Run reproducible speed and accuracy benchmarks across repos
+# 6. Run reproducible speed and rolling-OOS benchmarks across repos
 python scripts/bench.py path/to/repo1 path/to/repo2
 ```
 

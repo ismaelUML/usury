@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from usury.calibration import CalibrationReport, ScoredHotspot
+from usury.calibration import BaselineComparison, CalibrationReport, ScoredHotspot
 from usury.config import UsuryConfig, load_config
 from usury.diff import evaluate_diff_impact, render_diff_markdown
 from usury.report_html import generate_html_report
@@ -73,15 +73,32 @@ def _sample_cal() -> CalibrationReport:
             "blast_radius": 0.80,
         },
         sample_size=40,
+        eval_sample_size=40,
         t2_total_fixes=60,
         shrinkage_lambda=0.57,
         backtest_rho=0.72,
+        rho_ci_low=0.50,
+        rho_ci_high=0.88,
         top20_bug_capture=0.48,
+        capture_ci_low=0.31,
+        capture_ci_high=0.64,
+        lift_vs_random=2.4,
         ast_only_top20_capture=0.31,
+        baselines=BaselineComparison(
+            random_capture=0.20,
+            loc_only_capture=0.28,
+            static_ast_capture=0.31,
+            churn_only_capture=0.42,
+            fixed_prior_capture=0.44,
+            usury_capture=0.48,
+        ),
+        validation_mode="rolling-oos",
         confidence="high",
+        confidence_reason="rolling out-of-sample validated (N=40, 95% CI strictly above 20% random)",
         split_sha="abc12345",
-        t1_commits=550,
-        t2_commits=450,
+        t1_commits=400,
+        t2_commits=300,
+        t3_commits=300,
     )
 
 
@@ -176,6 +193,8 @@ def test_html_report_is_self_contained(tmp_path: Path) -> None:
     assert "compute_invoice" in html_text
     assert "line 84" in html_text
     assert "Exact Score Contribution" in html_text
+    assert "Fixed global prior" in html_text
+    assert "not SZZ defect tracing" in html_text
     assert "prefers-reduced-motion" in html_text
     # Verificamos que no dependa de CDNs externos
     assert "https://" not in html_text
