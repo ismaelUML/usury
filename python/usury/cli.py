@@ -53,30 +53,39 @@ def _render_calibration_panel(
 ) -> None:
     conf_color = {"high": "green", "medium": "yellow", "low": "red"}[cal.confidence]
     weights_line = " | ".join(
-        f"{p}: [bold]{cal.weights[p]*100:.0f}%[/bold] (ρ={cal.pillar_rhos[p]:+.2f})"
+        f"{p}: [bold]{cal.weights[p]*100:.0f}%[/bold] (rho={cal.pillar_rhos[p]:+.2f})"
         for p in PILLAR_NAMES
     )
+    b = cal.baselines
+    mode_tag = (
+        f"Rolling OOS ({cal.t1_commits}->{cal.t2_commits} fit, {cal.t3_commits} held-out T3)"
+        if cal.validation_mode == "rolling-oos"
+        else f"In-sample 2-window ({cal.t1_commits}->{cal.t2_commits})"
+    )
+    baselines_line = (
+        f"Baselines Top 20% capture (random=20%): "
+        f"Usury [bold]{b.usury_capture*100:.0f}%[/bold] ({cal.lift_vs_random:.1f}x, "
+        f"95% CI {cal.capture_ci_low*100:.0f}%-{cal.capture_ci_high*100:.0f}%) | "
+        f"Fixed prior {b.fixed_prior_capture*100:.0f}% | "
+        f"Churn {b.churn_only_capture*100:.0f}% | "
+        f"Static AST {b.static_ast_capture*100:.0f}% | "
+        f"LOC {b.loc_only_capture*100:.0f}%"
+    )
+    social_line = f"\n[dim]{cal.social_note}[/dim]" if cal.social_note else ""
     pr_line = f"\nEvidencia GitHub PRs: {pr_status}" if pr_status else ""
-    warning = ""
-    if cal.confidence == "low":
-        warning = (
-            "\n[yellow]Aviso honesto:[/yellow] muestra historica chica o senal debil; "
-            "los pesos se mantienen cerca del prior conservador para evitar overfitting."
-        )
 
     console.print(
         Panel(
-            f"[bold]Usury v{__version__}[/bold] — Auto-calibracion empirica (T1 -> T2)  "
+            f"[bold]Usury v{__version__}[/bold] -- {mode_tag}  "
             f"[dim](Rust core: {total_ms:.1f} ms | {total_commits} commits)[/dim]\n"
-            f"Backtest sin leakage ({cal.t1_commits} -> {cal.t2_commits} commits, N={cal.sample_size} archivos): "
-            f"Spearman ρ=[bold]{cal.backtest_rho:+.2f}[/bold] | "
-            f"Top 20% captura [bold]{cal.top20_bug_capture*100:.0f}%[/bold] de fixes futuros "
-            f"(vs Solo-AST: {cal.ast_only_top20_capture*100:.0f}%) | "
-            f"Confianza: [{conf_color}]{cal.confidence.upper()}[/{conf_color}] "
-            f"(λ={cal.shrinkage_lambda:.2f})\n"
-            f"Pesos calibrados: {weights_line}"
-            f"{pr_line}"
-            f"{warning}",
+            f"Self-Audit (N={cal.eval_sample_size} files, {cal.t2_total_fixes} keyword-labeled fixes): "
+            f"Spearman rho=[bold]{cal.backtest_rho:+.2f}[/bold] "
+            f"[dim](95% CI {cal.rho_ci_low:+.2f}..{cal.rho_ci_high:+.2f})[/dim] | "
+            f"Confianza: [{conf_color}]{cal.confidence.upper()}[/{conf_color}] ({cal.confidence_reason})\n"
+            f"{baselines_line}\n"
+            f"Pesos calibrados (lambda={cal.shrinkage_lambda:.2f}): {weights_line}"
+            f"{social_line}"
+            f"{pr_line}",
             border_style="cyan",
         )
     )

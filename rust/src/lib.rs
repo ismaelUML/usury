@@ -10,7 +10,7 @@ mod py_bindings {
     use pyo3::prelude::*;
 
     use crate::ast::{extract_ast_at_commit, extract_ast_files, is_supported_source, FileAstSignals};
-    use crate::git::metrics::aggregate_git_signals;
+    use crate::git::metrics::{aggregate_git_signals, compute_top_author_share};
     use crate::git::parser::{list_changed_files, load_git_commits, map_head_paths_to_past};
     use crate::git::{is_test_or_noise, CouplingPair, FileGitSignals};
 
@@ -110,6 +110,7 @@ mod py_bindings {
     #[derive(Clone)]
     pub struct PyRepoSnapshot {
         pub total_commits: usize,
+        pub top_author_share: f64,
         pub files: Vec<PyFileSnapshot>,
         pub coupling_pairs: Vec<PyCouplingPair>,
         pub elapsed_ms: f64,
@@ -129,11 +130,19 @@ mod py_bindings {
     #[derive(Clone)]
     pub struct PyBacktestData {
         pub total_commits: usize,
+        pub top_author_share: f64,
         pub t1_commits: usize,
         pub t2_commits: usize,
+        pub t3_commits: usize,
         pub split_sha: String,
         pub split_ts: i64,
+        /// Filas de entrenamiento (T1 -> T2) para calibrar pesos.
         pub rows: Vec<PyTemporalRow>,
+        /// Filas estrictamente out-of-sample (T1+T2 -> T3) para auditar los pesos ya congelados.
+        /// Si el historial es muy corto para 3 ventanas, queda vacio y Python lo advierte.
+        pub eval_rows: Vec<PyTemporalRow>,
+        pub eval_split_sha: String,
+        pub eval_split_ts: i64,
         pub elapsed_ms: f64,
     }
 
@@ -206,10 +215,62 @@ mod py_bindings {
 
         PyRepoSnapshot {
             total_commits: commits.len(),
+            top_author_share: compute_top_author_share(commits),
             files,
             coupling_pairs,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_temporal_rows(
+        path: &Path,
+        feature_commits: &[crate::git::CommitRecord],
+        target_commits: &[crate::git::CommitRecord],
+        commits_after_split: &[crate::git::CommitRecord],
+        min_commits: usize,
+        rework_days: u64,
+        min_co_changes: usize,
+        half_life_days: f64,
+        include_tests: bool,
+    ) -> Result<(Vec<PyTemporalRow>, String, i64), String> {
+        let split_sha = feature_commits
+            .last()
+            .map(|c| c.sha.clone())
+            .unwrap_or_default();
+        let split_ts = feature_commits.last().map_or(0, |c| c.ts);
+
+        let (feat_git, _) =
+            aggregate_git_signals(feature_commits, rework_days, min_co_changes, half_life_days);
+        let (tgt_git, _) = aggregate_git_signals(target_commits, rework_days, min_co_changes, 0.0);
+
+        let candidates: Vec<String> = feat_git
+            .iter()
+            .filter(|(p, g)| {
+                g.commits >= min_commits
+                    && path.join(p).is_file()
+                    && (include_tests || !is_test_or_noise(p))
+            })
+            .map(|(p, _)| p.clone())
+            .collect();
+
+        let head_to_split = map_head_paths_to_past(&candidates, commits_after_split);
+        let feat_ast = extract_ast_at_commit(path, &split_sha, &head_to_split)?;
+
+        let mut rows = Vec::with_capacity(feat_ast.len());
+        for p in &candidates {
+            if let (Some(g1), Some(a1)) = (feat_git.get(p), feat_ast.get(p)) {
+                let g2 = tgt_git.get(p);
+                rows.push(PyTemporalRow {
+                    t1: PyFileSnapshot::from_parts(g1, a1),
+                    t2_commits: g2.map_or(0, |x| x.commits),
+                    t2_fix_commits: g2.map_or(0, |x| x.fix_commits),
+                    t2_rework_lines: g2.map_or(0, |x| x.early_rework_lines),
+                    t2_churn_lines: g2.map_or(0, |x| x.churn_lines),
+                });
+            }
+        }
+        Ok((rows, split_sha, split_ts))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -225,67 +286,101 @@ mod py_bindings {
     ) -> Result<PyBacktestData, String> {
         let started = Instant::now();
         let total_commits = commits.len();
+        let top_author_share = compute_top_author_share(commits);
+
         if total_commits < 20 {
             return Ok(PyBacktestData {
                 total_commits,
+                top_author_share,
                 t1_commits: 0,
                 t2_commits: 0,
+                t3_commits: 0,
                 split_sha: String::new(),
                 split_ts: 0,
                 rows: Vec::new(),
+                eval_rows: Vec::new(),
+                eval_split_sha: String::new(),
+                eval_split_ts: 0,
                 elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
             });
         }
 
+        // Validacion rolling-origin de 3 ventanas cuando hay suficiente historia (>= 60 commits):
+        // - Fit de pesos: T1 (0..40%) -> T2 (40%..70%)
+        // - Evaluacion estrictamente out-of-sample: T1+T2 (0..70%) -> T3 (70%..100%)
+        if total_commits >= 60 {
+            let cut1 = ((total_commits as f64) * 0.40) as usize;
+            let cut2 = ((total_commits as f64) * 0.70) as usize;
+            let cut1 = cut1.clamp(10, total_commits - 20);
+            let cut2 = cut2.clamp(cut1 + 10, total_commits - 10);
+
+            let (fit_rows, split_sha, split_ts) = build_temporal_rows(
+                path,
+                &commits[..cut1],
+                &commits[cut1..cut2],
+                &commits[cut1..],
+                min_commits,
+                rework_days,
+                min_co_changes,
+                half_life_days,
+                include_tests,
+            )?;
+
+            let (eval_rows, eval_split_sha, eval_split_ts) = build_temporal_rows(
+                path,
+                &commits[..cut2],
+                &commits[cut2..],
+                &commits[cut2..],
+                min_commits,
+                rework_days,
+                min_co_changes,
+                half_life_days,
+                include_tests,
+            )?;
+
+            return Ok(PyBacktestData {
+                total_commits,
+                top_author_share,
+                t1_commits: cut1,
+                t2_commits: cut2 - cut1,
+                t3_commits: total_commits - cut2,
+                split_sha,
+                split_ts,
+                rows: fit_rows,
+                eval_rows,
+                eval_split_sha,
+                eval_split_ts,
+                elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            });
+        }
+
+        // Fallback de 2 ventanas solo para repos chicos (< 60 commits); Python lo etiqueta in-sample.
         let split_idx = ((total_commits as f64) * split_ratio.clamp(0.2, 0.85)) as usize;
         let split_idx = split_idx.clamp(1, total_commits - 1);
-        let t1_commits = &commits[..split_idx];
-        let t2_commits = &commits[split_idx..];
-        let split_sha = t1_commits
-            .last()
-            .map(|c| c.sha.clone())
-            .unwrap_or_default();
-        let split_ts = t1_commits.last().map_or(0, |c| c.ts);
-
-        let (t1_git, _) =
-            aggregate_git_signals(t1_commits, rework_days, min_co_changes, half_life_days);
-        // En T2 medimos ground truth futuro puro sin decay
-        let (t2_git, _) = aggregate_git_signals(t2_commits, rework_days, min_co_changes, 0.0);
-
-        let candidates: Vec<String> = t1_git
-            .iter()
-            .filter(|(p, g)| {
-                g.commits >= min_commits
-                    && path.join(p).is_file()
-                    && (include_tests || !is_test_or_noise(p))
-            })
-            .map(|(p, _)| p.clone())
-            .collect();
-
-        let head_to_t1 = map_head_paths_to_past(&candidates, t2_commits);
-        let t1_ast = extract_ast_at_commit(path, &split_sha, &head_to_t1)?;
-
-        let mut rows = Vec::with_capacity(t1_ast.len());
-        for p in &candidates {
-            if let (Some(g1), Some(a1)) = (t1_git.get(p), t1_ast.get(p)) {
-                let g2 = t2_git.get(p);
-                rows.push(PyTemporalRow {
-                    t1: PyFileSnapshot::from_parts(g1, a1),
-                    t2_commits: g2.map_or(0, |x| x.commits),
-                    t2_fix_commits: g2.map_or(0, |x| x.fix_commits),
-                    t2_rework_lines: g2.map_or(0, |x| x.early_rework_lines),
-                    t2_churn_lines: g2.map_or(0, |x| x.churn_lines),
-                });
-            }
-        }
+        let (rows, split_sha, split_ts) = build_temporal_rows(
+            path,
+            &commits[..split_idx],
+            &commits[split_idx..],
+            &commits[split_idx..],
+            min_commits,
+            rework_days,
+            min_co_changes,
+            half_life_days,
+            include_tests,
+        )?;
 
         Ok(PyBacktestData {
             total_commits,
-            t1_commits: t1_commits.len(),
-            t2_commits: t2_commits.len(),
+            top_author_share,
+            t1_commits: split_idx,
+            t2_commits: total_commits - split_idx,
+            t3_commits: 0,
             split_sha,
             split_ts,
             rows,
+            eval_rows: Vec::new(),
+            eval_split_sha: String::new(),
+            eval_split_ts: 0,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         })
     }
