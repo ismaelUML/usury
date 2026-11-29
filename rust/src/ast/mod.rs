@@ -16,7 +16,7 @@ use tree_sitter::{Language, Node, Parser};
 use crate::ast::go_lang::GoSpec;
 use crate::ast::python::PythonSpec;
 use crate::ast::rust_lang::RustSpec;
-use crate::ast::typescript::{JavaScriptSpec, TsxSpec, TypeScriptSpec};
+use crate::ast::typescript::{JS_SPEC, TSX_SPEC, TS_SPEC};
 
 // Contrato abierto/cerrado para lenguajes: sumar otro lenguaje es implementar este trait
 // en un archivo nuevo y agregarlo a `ALL_SPECS`. Tanto el walker como los pathspecs de git
@@ -35,9 +35,6 @@ pub trait LanguageSpec: Sync {
 
 static PY_SPEC: PythonSpec = PythonSpec;
 static RS_SPEC: RustSpec = RustSpec;
-static TS_SPEC: TypeScriptSpec = TypeScriptSpec;
-static TSX_SPEC: TsxSpec = TsxSpec;
-static JS_SPEC: JavaScriptSpec = JavaScriptSpec;
 static GO_SPEC: GoSpec = GoSpec;
 
 static ALL_SPECS: [&'static dyn LanguageSpec; 6] = [

@@ -30,16 +30,14 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Create venv and install deps
-        run: |
-          uv venv --clear --python 3.13
-          uv pip install numpy rich scipy typer maturin pytest ruff
+      - name: Sync locked binary dependencies
+        run: uv sync --frozen --extra dev --no-install-project --no-build
 
       - name: Build PyO3 extension (release)
         run: uv run --no-sync maturin develop --release
 
       - name: Lint with ruff
-        run: uv run --no-sync ruff check python tests
+        run: uv run --no-sync ruff check python tests scripts
 
       - name: Run Python test suite
         run: uv run --no-sync pytest -v
