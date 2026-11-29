@@ -68,15 +68,34 @@ def _safe_spearman(x: np.ndarray, y: np.ndarray) -> float:
 def _compute_pillar_matrix(files: list[PyFileSnapshot]) -> dict[str, np.ndarray]:
     """
     Reduce las senales crudas a 4 pilares ortogonales en percentiles [0..1] relativos al repo.
-    En Paso 0.2 comprobamos que meter 12 features crudas en regresion sobreajusta en repos
-    chicos/medianos; 4 pilares bien elegidos evitan colinealidad y son faciles de explicar.
+    Usa senales con decaimiento temporal exponencial cuando estan disponibles para que
+    hotspots viejos ya refactorizados se enfrien naturalmente.
     """
-    p_churn = _pct_rank(np.log1p([f.churn_lines for f in files]))
-    p_commits = _pct_rank(np.log1p([f.commits for f in files]))
+    churn_vals = [
+        getattr(f, "decayed_churn", f.churn_lines)
+        if getattr(f, "decayed_churn", 0.0) > 0.0
+        else float(f.churn_lines)
+        for f in files
+    ]
+    commit_vals = [
+        getattr(f, "decayed_commits", f.commits)
+        if getattr(f, "decayed_commits", 0.0) > 0.0
+        else float(f.commits)
+        for f in files
+    ]
+    cochange_vals = [
+        getattr(f, "decayed_cochanges", f.coupling_cochanges)
+        if getattr(f, "decayed_cochanges", 0.0) > 0.0
+        else float(f.coupling_cochanges)
+        for f in files
+    ]
+
+    p_churn = _pct_rank(np.log1p(churn_vals))
+    p_commits = _pct_rank(np.log1p(commit_vals))
     p_max_cog = _pct_rank(np.log1p([f.max_func_cognitive for f in files]))
     p_sloc = _pct_rank(np.log1p([f.sloc for f in files]))
     p_authors = _pct_rank(np.log1p([f.authors for f in files]))
-    p_cochanges = _pct_rank(np.log1p([f.coupling_cochanges for f in files]))
+    p_cochanges = _pct_rank(np.log1p(cochange_vals))
     p_in_coup = _pct_rank(np.log1p([f.in_coupled_partners for f in files]))
 
     return {

@@ -26,10 +26,13 @@ def _recommended_action(
     f = item.snapshot
     p = item.dominant_pillar
     if p == "complexity_peak":
+        fn_name = getattr(f, "worst_func_name", "")
+        fn_line = getattr(f, "worst_func_line", 0)
+        fn_loc = f"{fn_name} (line {fn_line} — " if fn_name and fn_line else "the worst function ("
         return (
             "Complex bottleneck",
             (
-                f"Break down the worst function ({f.max_func_cognitive} cognitive complexity, "
+                f"Break down {fn_loc}{f.max_func_cognitive} cognitive complexity, "
                 f"{f.max_func_lines} lines) before the next feature touches this file."
             ),
         )
@@ -130,9 +133,12 @@ def generate_html_report(
                 "sloc": f.sloc,
                 "maxFnCog": f.max_func_cognitive,
                 "maxFnLines": f.max_func_lines,
+                "worstFnName": getattr(f, "worst_func_name", ""),
+                "worstFnLine": getattr(f, "worst_func_line", 0),
                 "maxNesting": f.max_nesting,
                 "inHubs": f.in_coupled_partners,
                 "cochanges": f.coupling_cochanges,
+                "crossCoChanges": getattr(f, "cross_boundary_cochanges", 0),
                 "driver": item.dominant_pillar,
                 "diagnosis": diagnosis,
                 "action": action,
@@ -170,6 +176,7 @@ def generate_html_report(
                 "coChanges": p.co_changes,
                 "pBA": round(p.confidence_a_to_b * 100, 1),
                 "pAB": round(p.confidence_b_to_a * 100, 1),
+                "cross": bool(getattr(p, "cross_boundary", False)),
             }
             for p in coupling_pairs[:25]
         ],
@@ -983,7 +990,7 @@ function openDrawer(f) {{
       <div><div class="k">Commits / Churn</div><div class="v">${{f.commits}} <span style="font-size:11.5px;color:var(--muted)">(${{f.churn.toLocaleString()}}L)</span></div></div>
       <div><div class="k">Fix Commits</div><div class="v">${{f.fixes}} <span style="font-size:11.5px;color:var(--muted)">(${{f.fixRatio}}%)</span></div></div>
       <div><div class="k">Early Rework (&le;14d)</div><div class="v">${{f.reworkRate}}%</div></div>
-      <div><div class="k">Worst Function</div><div class="v">${{f.maxFnCog}} <span style="font-size:11.5px;color:var(--muted)">(${{f.maxFnLines}}L)</span></div></div>
+      <div><div class="k">Worst Function</div><div class="v">${{f.maxFnCog}} <span style="font-size:11.5px;color:var(--muted)">(${{f.maxFnLines}}L)</span></div>${{f.worstFnName ? `<div style="font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-top:2px;word-break:break-all">${{f.worstFnName}}:${{f.worstFnLine}}</div>` : ""}}</div>
       <div><div class="k">Distinct Authors</div><div class="v">${{f.authors}}</div></div>
       <div><div class="k">SLOC / Nesting</div><div class="v">${{f.sloc}} <span style="font-size:11.5px;color:var(--muted)">(d${{f.maxNesting}})</span></div></div>
     </div>
@@ -1271,9 +1278,10 @@ function renderCharts() {{
   bondList.innerHTML = DATA.pairs.slice(0, 6).map(p => {{
     const maxConf = Math.max(p.pBA, p.pAB);
     const strong = maxConf >= 50;
+    const crossTag = p.cross ? ` <span style="color:var(--ochre);font-size:10px;border:1px solid var(--ochre);padding:0 4px;border-radius:2px">cross</span>` : "";
     return `
       <div class="bond-row">
-        <div class="bond-files" title="${{p.a}} <-> ${{p.b}}" style="font-weight:${{strong ? "700" : "400"}}">${{splitPath(p.a).name}} &harr; ${{splitPath(p.b).name}} <span style="color:var(--muted);font-weight:400">(${{p.coChanges}}x)</span></div>
+        <div class="bond-files" title="${{p.a}} <-> ${{p.b}}" style="font-weight:${{strong ? "700" : "400"}}">${{splitPath(p.a).name}} &harr; ${{splitPath(p.b).name}} <span style="color:var(--muted);font-weight:400">(${{p.coChanges}}x)</span>${{crossTag}}</div>
         <div class="bond-right">
           <div class="bond-bar"><div style="width:${{maxConf}}%;opacity:${{strong ? "1" : "0.65"}}"></div></div>
           <b style="color:${{strong ? "var(--pine)" : "var(--ink-2)"}};min-width:34px;text-align:right">${{maxConf.toFixed(0)}}%</b>

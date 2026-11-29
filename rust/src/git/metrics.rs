@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::LN_2;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::ast::is_supported_source;
 use crate::git::rework::FileReworkTracker;
-use crate::git::{CommitRecord, CouplingPair, FileGitSignals};
+use crate::git::{is_cross_boundary, CommitRecord, CouplingPair, FileGitSignals};
 
 static FIX_COMMIT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(fix|fixes|fixed|bug|bugfix|hotfix|revert|regression|crash|broken|workaround)\b")
@@ -16,26 +17,43 @@ static FIX_COMMIT_RE: LazyLock<Regex> = LazyLock::new(|| {
 const MAX_FILES_FOR_COUPLING: usize = 15;
 const COUPLING_CONF_THRESHOLD: f64 = 0.40;
 
+fn time_decay_weight(commit_ts: i64, ref_ts: i64, half_life_days: f64) -> f64 {
+    if half_life_days <= 0.0 || commit_ts >= ref_ts {
+        return 1.0;
+    }
+    let age_days = (ref_ts - commit_ts) as f64 / 86_400.0;
+    (-LN_2 * age_days / half_life_days).exp()
+}
+
 pub fn aggregate_git_signals(
     commits_chrono: &[CommitRecord],
     rework_window_days: u64,
     min_co_changes: usize,
+    half_life_days: f64,
 ) -> (HashMap<String, FileGitSignals>, Vec<CouplingPair>) {
     let mut commits_by_file: HashMap<String, usize> = HashMap::new();
     let mut added_by_file: HashMap<String, usize> = HashMap::new();
     let mut deleted_by_file: HashMap<String, usize> = HashMap::new();
+    let mut decayed_commits: HashMap<String, f64> = HashMap::new();
+    let mut decayed_churn: HashMap<String, f64> = HashMap::new();
+    let mut decayed_fixes: HashMap<String, f64> = HashMap::new();
     let mut authors_by_file: HashMap<String, HashSet<String>> = HashMap::new();
     let mut fix_by_file: HashMap<String, usize> = HashMap::new();
 
-    // Rastreador exacto de intervalos de lineas por archivo (reemplaza el proxy de v0.1.0)
+    // Rastreador exacto de intervalos de lineas por archivo
     let mut rework_trackers: HashMap<String, FileReworkTracker> = HashMap::new();
     let mut rework_deleted: HashMap<String, usize> = HashMap::new();
     let mut pair_counts: HashMap<(String, String), usize> = HashMap::new();
+    let mut pair_decayed: HashMap<(String, String), f64> = HashMap::new();
 
+    // Reloj determinista: usamos el ultimo commit de la ventana (nunca SystemTime::now)
+    // para que los backtests T1 -> T2 sean reproducibles y sin leakage temporal.
+    let ref_ts = commits_chrono.last().map_or(0, |c| c.ts);
     let window_secs = (rework_window_days as i64) * 86_400;
 
     for commit in commits_chrono {
         let is_fix = FIX_COMMIT_RE.is_match(&commit.subject);
+        let decay = time_decay_weight(commit.ts, ref_ts, half_life_days);
         let mut touched_sources: Vec<String> = Vec::new();
 
         for ch in &commit.changes {
@@ -48,12 +66,15 @@ pub fn aggregate_git_signals(
             *commits_by_file.entry(path.clone()).or_insert(0) += 1;
             *added_by_file.entry(path.clone()).or_insert(0) += ch.added;
             *deleted_by_file.entry(path.clone()).or_insert(0) += ch.deleted;
+            *decayed_commits.entry(path.clone()).or_insert(0.0) += decay;
+            *decayed_churn.entry(path.clone()).or_insert(0.0) += (ch.added + ch.deleted) as f64 * decay;
             authors_by_file
                 .entry(path.clone())
                 .or_default()
                 .insert(commit.author.clone());
             if is_fix {
                 *fix_by_file.entry(path.clone()).or_insert(0) += 1;
+                *decayed_fixes.entry(path.clone()).or_insert(0.0) += decay;
             }
 
             let tracker = rework_trackers.entry(path.clone()).or_default();
@@ -69,7 +90,8 @@ pub fn aggregate_git_signals(
             for i in 0..touched_sources.len() {
                 for j in (i + 1)..touched_sources.len() {
                     let key = (touched_sources[i].clone(), touched_sources[j].clone());
-                    *pair_counts.entry(key).or_insert(0) += 1;
+                    *pair_counts.entry(key.clone()).or_insert(0) += 1;
+                    *pair_decayed.entry(key).or_insert(0.0) += decay;
                 }
             }
         }
@@ -78,6 +100,8 @@ pub fn aggregate_git_signals(
     let mut out_partners: HashMap<String, usize> = HashMap::new();
     let mut in_partners: HashMap<String, usize> = HashMap::new();
     let mut cochange_load: HashMap<String, usize> = HashMap::new();
+    let mut cross_boundary_load: HashMap<String, usize> = HashMap::new();
+    let mut decayed_cochange_load: HashMap<String, f64> = HashMap::new();
     let mut max_in_conf: HashMap<String, f64> = HashMap::new();
     let mut strong_pairs: Vec<CouplingPair> = Vec::new();
 
@@ -89,9 +113,17 @@ pub fn aggregate_git_signals(
         let cb = *commits_by_file.get(&fb).unwrap_or(&1) as f64;
         let conf_ab = co_count as f64 / ca; // P(B | A)
         let conf_ba = co_count as f64 / cb; // P(A | B)
+        let cross = is_cross_boundary(&fa, &fb);
+        let dec_co = *pair_decayed.get(&(fa.clone(), fb.clone())).unwrap_or(&0.0);
 
         *cochange_load.entry(fa.clone()).or_insert(0) += co_count;
         *cochange_load.entry(fb.clone()).or_insert(0) += co_count;
+        *decayed_cochange_load.entry(fa.clone()).or_insert(0.0) += dec_co;
+        *decayed_cochange_load.entry(fb.clone()).or_insert(0.0) += dec_co;
+        if cross {
+            *cross_boundary_load.entry(fa.clone()).or_insert(0) += co_count;
+            *cross_boundary_load.entry(fb.clone()).or_insert(0) += co_count;
+        }
 
         let entry_a = max_in_conf.entry(fa.clone()).or_insert(0.0);
         *entry_a = entry_a.max(conf_ba);
@@ -114,13 +146,18 @@ pub fn aggregate_git_signals(
                 co_changes: co_count,
                 confidence_a_to_b: conf_ab,
                 confidence_b_to_a: conf_ba,
+                cross_boundary: cross,
             });
         }
     }
 
+    // Priorizamos levemente pares cross-boundary (x1.25) porque cruzan fronteras de modulo
+    // y suelen reflejar deuda arquitectonica mas grave que dos archivos vecinos.
     strong_pairs.sort_by(|a, b| {
-        let sa = (a.co_changes as f64) * a.confidence_a_to_b.max(a.confidence_b_to_a);
-        let sb = (b.co_changes as f64) * b.confidence_a_to_b.max(b.confidence_b_to_a);
+        let bonus_a = if a.cross_boundary { 1.25 } else { 1.0 };
+        let bonus_b = if b.cross_boundary { 1.25 } else { 1.0 };
+        let sa = (a.co_changes as f64) * a.confidence_a_to_b.max(a.confidence_b_to_a) * bonus_a;
+        let sb = (b.co_changes as f64) * b.confidence_a_to_b.max(b.confidence_b_to_a) * bonus_b;
         sb.total_cmp(&sa)
     });
 
@@ -144,6 +181,10 @@ pub fn aggregate_git_signals(
                 churn_lines: added + deleted,
                 added_lines: added,
                 deleted_lines: deleted,
+                decayed_commits: *decayed_commits.get(&path).unwrap_or(&0.0),
+                decayed_churn: *decayed_churn.get(&path).unwrap_or(&0.0),
+                decayed_fixes: *decayed_fixes.get(&path).unwrap_or(&0.0),
+                decayed_cochanges: *decayed_cochange_load.get(&path).unwrap_or(&0.0),
                 authors: authors_by_file.get(&path).map_or(0, HashSet::len),
                 fix_commits: fixes,
                 fix_ratio: fixes as f64 / commits as f64,
@@ -152,6 +193,7 @@ pub fn aggregate_git_signals(
                 out_coupled_partners: *out_partners.get(&path).unwrap_or(&0),
                 in_coupled_partners: *in_partners.get(&path).unwrap_or(&0),
                 coupling_cochanges: *cochange_load.get(&path).unwrap_or(&0),
+                cross_boundary_cochanges: *cross_boundary_load.get(&path).unwrap_or(&0),
                 coupling_max_in_conf: *max_in_conf.get(&path).unwrap_or(&0.0),
             },
         );
@@ -196,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn tracks_in_coupling_and_exact_hunk_rework_without_unrelated_false_positives() {
+    fn tracks_in_coupling_cross_boundary_and_exact_hunk_rework() {
         let day = 86_400;
         let commits = vec![
             make_commit(
@@ -205,7 +247,7 @@ mod tests {
                 "feat core",
                 &[
                     (
-                        "hub.rs",
+                        "core/hub.rs",
                         vec![Hunk {
                             old_start: 100,
                             old_count: 0,
@@ -214,7 +256,7 @@ mod tests {
                         }],
                     ),
                     (
-                        "leaf.rs",
+                        "billing/leaf.rs",
                         vec![Hunk {
                             old_start: 0,
                             old_count: 0,
@@ -224,15 +266,13 @@ mod tests {
                     ),
                 ],
             ),
-            // Dia 3: borra 40 lineas dentro del rango recien agregado [101..200] -> 40 rework
-            // y tambien borra 25 lineas legacy en [10..34] -> 0 rework extra
             make_commit(
                 3 * day,
                 "b@x.com",
                 "fix hub bug",
                 &[
                     (
-                        "hub.rs",
+                        "core/hub.rs",
                         vec![
                             Hunk {
                                 old_start: 10,
@@ -249,7 +289,7 @@ mod tests {
                         ],
                     ),
                     (
-                        "leaf.rs",
+                        "billing/leaf.rs",
                         vec![Hunk {
                             old_start: 5,
                             old_count: 2,
@@ -265,7 +305,7 @@ mod tests {
                 "update leaf",
                 &[
                     (
-                        "hub.rs",
+                        "core/hub.rs",
                         vec![Hunk {
                             old_start: 1,
                             old_count: 0,
@@ -274,7 +314,7 @@ mod tests {
                         }],
                     ),
                     (
-                        "leaf.rs",
+                        "billing/leaf.rs",
                         vec![Hunk {
                             old_start: 1,
                             old_count: 1,
@@ -289,7 +329,7 @@ mod tests {
                 "a@x.com",
                 "touch hub only",
                 &[(
-                    "hub.rs",
+                    "core/hub.rs",
                     vec![Hunk {
                         old_start: 1,
                         old_count: 5,
@@ -303,7 +343,7 @@ mod tests {
                 "a@x.com",
                 "touch hub again",
                 &[(
-                    "hub.rs",
+                    "core/hub.rs",
                     vec![Hunk {
                         old_start: 1,
                         old_count: 0,
@@ -317,7 +357,7 @@ mod tests {
                 "a@x.com",
                 "touch hub 3",
                 &[(
-                    "hub.rs",
+                    "core/hub.rs",
                     vec![Hunk {
                         old_start: 1,
                         old_count: 0,
@@ -328,17 +368,63 @@ mod tests {
             ),
         ];
 
-        let (signals, pairs) = aggregate_git_signals(&commits, 14, 3);
-        let hub = signals.get("hub.rs").expect("hub presente");
-        let leaf = signals.get("leaf.rs").expect("leaf presente");
+        let (signals, pairs) = aggregate_git_signals(&commits, 14, 3, 180.0);
+        let hub = signals.get("core/hub.rs").expect("hub presente");
+        let leaf = signals.get("billing/leaf.rs").expect("leaf presente");
 
         assert_eq!(hub.in_coupled_partners, 1);
         assert_eq!(hub.coupling_cochanges, 3);
+        assert_eq!(hub.cross_boundary_cochanges, 3);
         assert_eq!(hub.authors, 3);
         assert_eq!(hub.fix_commits, 1);
-        // Solo las 40 lineas solapadas en [110..149] cuentan; las 25 legacy en [10..34] NO.
         assert_eq!(hub.early_rework_lines, 40);
         assert_eq!(leaf.out_coupled_partners, 1);
         assert_eq!(pairs.len(), 1);
+        assert!(pairs[0].cross_boundary);
+    }
+
+    #[test]
+    fn exponential_time_decay_cools_down_old_commits() {
+        let day = 86_400;
+        let commits = vec![
+            make_commit(
+                0,
+                "a@x.com",
+                "old fix",
+                &[(
+                    "old.py",
+                    vec![Hunk {
+                        old_start: 0,
+                        old_count: 0,
+                        new_start: 1,
+                        new_count: 100,
+                    }],
+                )],
+            ),
+            make_commit(
+                180 * day,
+                "a@x.com",
+                "recent fix",
+                &[(
+                    "recent.py",
+                    vec![Hunk {
+                        old_start: 0,
+                        old_count: 0,
+                        new_start: 1,
+                        new_count: 100,
+                    }],
+                )],
+            ),
+        ];
+
+        let (signals, _) = aggregate_git_signals(&commits, 14, 3, 180.0);
+        let old = signals.get("old.py").unwrap();
+        let recent = signals.get("recent.py").unwrap();
+
+        // Con half-life = 180 dias, el commit de hace 180 dias debe pesar exactamente 0.5x
+        assert!((old.decayed_commits - 0.5).abs() < 1e-6);
+        assert!((recent.decayed_commits - 1.0).abs() < 1e-6);
+        assert!((old.decayed_churn - 50.0).abs() < 1e-6);
+        assert!((recent.decayed_churn - 100.0).abs() < 1e-6);
     }
 }

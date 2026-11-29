@@ -175,8 +175,9 @@ pub fn parse_git_patch_output(stdout: &str) -> Vec<CommitRecord> {
 pub fn load_git_commits(repo_path: &Path, max_commits: usize) -> Result<Vec<CommitRecord>, String> {
     let pretty = format!("--pretty=format:{RECORD_SEP}%H|%ct|%ae|%s");
     let limit = format!("-n{max_commits}");
-    // Filtramos por extensiones soportadas directamente en git pathspec para no pagar
-    // el costo de generar diffs de lockfiles, docs o fixtures JSON.
+    // Derivamos los globs automaticamente desde LanguageSpec para no duplicar extensiones
+    // entre el parser AST y el pathspec de git.
+    let globs = crate::ast::supported_glob_patterns();
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)
@@ -189,8 +190,7 @@ pub fn load_git_commits(repo_path: &Path, max_commits: usize) -> Result<Vec<Comm
         .arg("-p")
         .arg(&pretty)
         .arg("--")
-        .arg("*.py")
-        .arg("*.rs")
+        .args(&globs)
         .output()
         .map_err(|e| format!("no se pudo ejecutar git log: {e}"))?;
 

@@ -27,6 +27,8 @@ class _FakeSnap:
     sloc: int = 300
     cognitive_complexity: int = 80
     max_func_cognitive: int = 25
+    worst_func_name: str = "compute_invoice"
+    worst_func_line: int = 84
     cog_density: float = 0.26
     max_nesting: int = 4
     max_func_lines: int = 90
@@ -171,6 +173,8 @@ def test_html_report_is_self_contained(tmp_path: Path) -> None:
     assert "demo-repo" in html_text
     assert "HIGH CHURN + COMPLEXITY" in html_text
     assert "Complex bottleneck" in html_text
+    assert "compute_invoice" in html_text
+    assert "line 84" in html_text
     assert "Exact Score Contribution" in html_text
     assert "prefers-reduced-motion" in html_text
     # Verificamos que no dependa de CDNs externos
