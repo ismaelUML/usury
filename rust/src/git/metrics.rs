@@ -25,6 +25,18 @@ fn time_decay_weight(commit_ts: i64, ref_ts: i64, half_life_days: f64) -> f64 {
     (-LN_2 * age_days / half_life_days).exp()
 }
 
+pub fn compute_top_author_share(commits_chrono: &[CommitRecord]) -> f64 {
+    if commits_chrono.is_empty() {
+        return 0.0;
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for c in commits_chrono {
+        *counts.entry(c.author.as_str()).or_insert(0) += 1;
+    }
+    let max_c = counts.values().copied().max().unwrap_or(0);
+    max_c as f64 / commits_chrono.len() as f64
+}
+
 pub fn aggregate_git_signals(
     commits_chrono: &[CommitRecord],
     rework_window_days: u64,

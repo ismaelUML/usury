@@ -38,6 +38,7 @@ class PyCouplingPair:
 
 class PyRepoSnapshot:
     total_commits: int
+    top_author_share: float
     files: list[PyFileSnapshot]
     coupling_pairs: list[PyCouplingPair]
     elapsed_ms: float
@@ -51,11 +52,16 @@ class PyTemporalRow:
 
 class PyBacktestData:
     total_commits: int
+    top_author_share: float
     t1_commits: int
     t2_commits: int
+    t3_commits: int
     split_sha: str
     split_ts: int
     rows: list[PyTemporalRow]
+    eval_rows: list[PyTemporalRow]
+    eval_split_sha: str
+    eval_split_ts: int
     elapsed_ms: float
 
 class PyFullAnalysis:
