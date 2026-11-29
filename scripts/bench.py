@@ -13,13 +13,21 @@ def main() -> None:
     )
     parser.add_argument("repos", nargs="+", type=Path, help="Local git repo paths to benchmark.")
     parser.add_argument("--max-commits", type=int, default=2500)
+    parser.add_argument("--half-life-days", type=float, default=180.0)
     args = parser.parse_args()
 
-    print("| Repository | Commits | Files | Rust Core (ms) | T1->T2 rho | Top 20% Bug Capture | Median Rework |")
+    print(
+        f"| Repository | Commits | Files | Rust Core (ms) | "
+        f"T1->T2 rho (hl={args.half_life_days:.0f}d) | Top 20% Capture | Median Rework |"
+    )
     print("|---|---:|---:|---:|---:|---:|---:|")
     for repo in args.repos:
         resolved = repo.resolve()
-        full = analyze_with_backtest(str(resolved), max_commits=args.max_commits)
+        full = analyze_with_backtest(
+            str(resolved),
+            max_commits=args.max_commits,
+            half_life_days=args.half_life_days,
+        )
         cal = calibrate_from_backtest(full.backtest)
         reworks = sorted(f.early_rework_rate * 100.0 for f in full.snapshot.files)
         med_rework = reworks[len(reworks) // 2] if reworks else 0.0

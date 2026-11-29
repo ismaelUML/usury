@@ -86,8 +86,14 @@ def _format_driver_evidence(item: ScoredHotspot) -> str:
     f = item.snapshot
     p = item.dominant_pillar
     if p == "blast_radius":
-        return f"coupling ({f.in_coupled_partners} hubs, {f.coupling_cochanges} co-cambios)"
+        cross = getattr(f, "cross_boundary_cochanges", 0)
+        extra = f", {cross} cross" if cross else ""
+        return f"coupling ({f.in_coupled_partners} hubs, {f.coupling_cochanges} co-cambios{extra})"
     if p == "complexity_peak":
+        fn_name = getattr(f, "worst_func_name", "")
+        fn_line = getattr(f, "worst_func_line", 0)
+        if fn_name and fn_line:
+            return f"complejidad ({fn_name}:{fn_line}, cog={f.max_func_cognitive})"
         return f"complejidad (max_fn={f.max_func_cognitive}, {f.max_func_lines}L)"
     if p == "social_friction":
         return f"autores ({f.authors} devs distintos)"
@@ -102,6 +108,10 @@ def analyze(
     max_commits: Annotated[int, typer.Option("--max-commits", "-n", help="Ventana de commits.")] = 2500,
     min_commits: Annotated[int, typer.Option("--min-commits", help="Minimo de commits por archivo.")] = 3,
     rework_days: Annotated[int, typer.Option("--rework-days", help="Ventana en dias para rework temprano.")] = 14,
+    half_life_days: Annotated[
+        float,
+        typer.Option("--half-life-days", help="Vida media en dias para decaimiento temporal (0 desactiva)."),
+    ] = 180.0,
     top: Annotated[int, typer.Option("--top", "-k", help="Cantidad de hotspots a mostrar.")] = 10,
     include_tests: Annotated[bool, typer.Option("--include-tests", help="Incluir archivos de tests.")] = False,
     html_out: Annotated[
@@ -124,6 +134,7 @@ def analyze(
         max_commits=max_commits,
         min_commits=min_commits,
         rework_days=rework_days,
+        half_life_days=half_life_days,
         include_tests=include_tests,
     )
     snap = full.snapshot
@@ -206,13 +217,16 @@ def analyze(
         cp_table = Table(title="Top Acoplamiento Temporal (archivos que cambian juntos)")
         cp_table.add_column("Archivo A", style="cyan", overflow="fold")
         cp_table.add_column("Archivo B", style="cyan", overflow="fold")
+        cp_table.add_column("Tipo", justify="center")
         cp_table.add_column("Co-cambios", justify="right")
         cp_table.add_column("P(B|A)", justify="right")
         cp_table.add_column("P(A|B)", justify="right")
         for pair in filtered_pairs[:8]:
+            scope = "[yellow]cross[/yellow]" if getattr(pair, "cross_boundary", False) else "[dim]local[/dim]"
             cp_table.add_row(
                 pair.file_a,
                 pair.file_b,
+                scope,
                 str(pair.co_changes),
                 f"{pair.confidence_a_to_b*100:.0f}%",
                 f"{pair.confidence_b_to_a*100:.0f}%",
@@ -244,6 +258,7 @@ def diff(
     max_commits: Annotated[int, typer.Option("--max-commits", "-n")] = 2500,
     min_commits: Annotated[int, typer.Option("--min-commits")] = 3,
     rework_days: Annotated[int, typer.Option("--rework-days")] = 14,
+    half_life_days: Annotated[float, typer.Option("--half-life-days")] = 180.0,
     include_tests: Annotated[bool, typer.Option("--include-tests")] = False,
     output_format: Annotated[
         str,
@@ -263,6 +278,7 @@ def diff(
         max_commits=max_commits,
         min_commits=min_commits,
         rework_days=rework_days,
+        half_life_days=half_life_days,
         include_tests=include_tests,
     )
     diff_res = diff_repo_ast(str(repo_path), base, head, include_tests=include_tests)
@@ -369,6 +385,7 @@ def backtest(
     max_commits: Annotated[int, typer.Option("--max-commits", "-n")] = 2500,
     min_commits: Annotated[int, typer.Option("--min-commits")] = 3,
     rework_days: Annotated[int, typer.Option("--rework-days")] = 14,
+    half_life_days: Annotated[float, typer.Option("--half-life-days")] = 180.0,
     split_ratio: Annotated[float, typer.Option("--split-ratio", help="Fraccion del historial usada como T1.")] = 0.55,
     include_tests: Annotated[bool, typer.Option("--include-tests")] = False,
 ) -> None:
@@ -380,6 +397,7 @@ def backtest(
         min_commits=min_commits,
         rework_days=rework_days,
         split_ratio=split_ratio,
+        half_life_days=half_life_days,
         include_tests=include_tests,
     )
     cal = calibrate_from_backtest(bt)

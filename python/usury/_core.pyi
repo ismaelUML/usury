@@ -3,6 +3,10 @@ class PyFileSnapshot:
     language: str
     commits: int
     churn_lines: int
+    decayed_commits: float
+    decayed_churn: float
+    decayed_fixes: float
+    decayed_cochanges: float
     authors: int
     fix_commits: int
     fix_ratio: float
@@ -11,10 +15,13 @@ class PyFileSnapshot:
     out_coupled_partners: int
     in_coupled_partners: int
     coupling_cochanges: int
+    cross_boundary_cochanges: int
     coupling_max_in_conf: float
     sloc: int
     cognitive_complexity: int
     max_func_cognitive: int
+    worst_func_name: str
+    worst_func_line: int
     cog_density: float
     max_nesting: int
     max_func_lines: int
@@ -27,6 +34,7 @@ class PyCouplingPair:
     co_changes: int
     confidence_a_to_b: float
     confidence_b_to_a: float
+    cross_boundary: bool
 
 class PyRepoSnapshot:
     total_commits: int
@@ -61,6 +69,8 @@ class PyAstDelta:
     after_sloc: int | None
     before_max_func_cog: int | None
     after_max_func_cog: int | None
+    after_worst_func_name: str | None
+    after_worst_func_line: int | None
     before_cog: int | None
     after_cog: int | None
     before_max_nesting: int | None
@@ -77,6 +87,7 @@ def analyze_repo(
     min_commits: int = 3,
     rework_days: int = 14,
     min_co_changes: int = 3,
+    half_life_days: float = 180.0,
     include_tests: bool = False,
 ) -> PyRepoSnapshot: ...
 
@@ -87,6 +98,7 @@ def backtest_repo(
     rework_days: int = 14,
     split_ratio: float = 0.55,
     min_co_changes: int = 3,
+    half_life_days: float = 180.0,
     include_tests: bool = False,
 ) -> PyBacktestData: ...
 
@@ -97,6 +109,7 @@ def analyze_with_backtest(
     rework_days: int = 14,
     split_ratio: float = 0.55,
     min_co_changes: int = 3,
+    half_life_days: float = 180.0,
     include_tests: bool = False,
 ) -> PyFullAnalysis: ...
 
