@@ -196,5 +196,7 @@ def test_html_report_is_self_contained(tmp_path: Path) -> None:
     assert "Fixed global prior" in html_text
     assert "not SZZ defect tracing" in html_text
     assert "prefers-reduced-motion" in html_text
+    assert "3D CodeCity" in html_text
+    assert "cityCanvas" in html_text
     # Verificamos que no dependa de CDNs externos
     assert "https://" not in html_text
