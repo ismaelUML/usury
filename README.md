@@ -1,6 +1,6 @@
 # Usury
 
-[![CI](https://github.com/ismaelUML/usury/actions/workflows/ci.yml/badge.svg)](https://github.com/ismaelUML/usury/actions/workflows/ci.yml)
+[![CI](https://github.com/ismiowo/usury/actions/workflows/ci.yml/badge.svg)](https://github.com/ismiowo/usury/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust + Python](https://img.shields.io/badge/Core-Rust%20%2B%20PyO3%20%28abi3%29-orange.svg)](#architecture)
 
@@ -105,7 +105,7 @@ Reproducible via `python scripts/bench.py <repo1> <repo2> ...` (Windows x64 MSVC
 ### From source (Rust + Python 3.10+)
 
 ```bash
-git clone https://github.com/ismaelUML/usury.git
+git clone https://github.com/ismiowo/usury.git
 cd usury
 
 uv sync --frozen --extra dev --no-install-project --no-build
