@@ -18,7 +18,7 @@ from usury.calibration import (
     score_hotspots,
 )
 from usury.config import load_config
-from usury.diff import evaluate_diff_impact, render_diff_markdown
+from usury.diff import classify_coupling_kind, evaluate_diff_impact, render_diff_markdown
 from usury.github_evidence import FilePrFriction, aggregate_pr_friction, load_github_prs
 from usury.report_html import generate_html_report
 
@@ -94,6 +94,10 @@ def _render_calibration_panel(
 def _format_driver_evidence(item: ScoredHotspot) -> str:
     f = item.snapshot
     p = item.dominant_pillar
+    if item.is_interface and p in ("blast_radius", "movement"):
+        cross = getattr(f, "cross_boundary_cochanges", 0)
+        extra = f", {cross} cross" if cross else ""
+        return f"contrato inestable ({f.commits} commits, {f.coupling_cochanges} co-cambios{extra})"
     if p == "blast_radius":
         cross = getattr(f, "cross_boundary_cochanges", 0)
         extra = f", {cross} cross" if cross else ""
@@ -151,6 +155,7 @@ def analyze(
 
     pr_all: dict[str, FilePrFriction] = {}
     pr_t2: dict[str, FilePrFriction] | None = None
+    pr_t3: dict[str, FilePrFriction] | None = None
     pr_status: str | None = None
     if github:
         try:
@@ -161,7 +166,13 @@ def analyze(
                 use_cache=not no_cache,
             )
             pr_all = aggregate_pr_friction(prs)
-            pr_t2 = aggregate_pr_friction(prs, after_ts=bt.split_ts)
+            eval_cut = int(getattr(bt, "eval_split_ts", 0) or 0)
+            pr_t2 = aggregate_pr_friction(
+                prs,
+                after_ts=bt.split_ts,
+                before_ts=eval_cut if eval_cut > 0 else None,
+            )
+            pr_t3 = aggregate_pr_friction(prs, after_ts=eval_cut) if eval_cut > 0 else None
             cal_preview_matched = sum(1 for r in bt.rows if r.t1.path in pr_t2)
             extra = (
                 " [yellow](sin GITHUB_TOKEN: limitado a 15 PRs por REST)[/yellow]"
@@ -175,9 +186,15 @@ def analyze(
         except (RuntimeError, ValueError, OSError) as exc:
             console.print(f"[yellow]Aviso GitHub PRs omitidos:[/yellow] {exc}")
 
-    cal = calibrate_from_backtest(bt, t2_pr_friction=pr_t2)
+    cal = calibrate_from_backtest(
+        bt,
+        t2_pr_friction=pr_t2,
+        t3_pr_friction=pr_t3,
+        config=cfg,
+    )
     filtered_files = [f for f in snap.files if not cfg.is_ignored(f.path)]
-    ranked = score_hotspots(filtered_files, cal.weights)
+    ranked = score_hotspots(filtered_files, cal.weights, config=cfg)
+    interface_paths = {item.snapshot.path for item in ranked if item.is_interface}
     filtered_pairs = [
         p for p in snap.coupling_pairs if not cfg.is_ignored(p.file_a) and not cfg.is_ignored(p.file_b)
     ]
@@ -185,7 +202,7 @@ def analyze(
     _render_calibration_panel(cal, full.elapsed_ms, snap.total_commits, pr_status=pr_status)
 
     if not ranked:
-        console.print("[yellow]No se encontraron archivos Python/Rust elegibles en la ventana.[/yellow]")
+        console.print("[yellow]No se encontraron archivos soportados elegibles en la ventana.[/yellow]")
         return
 
     hot_table = Table(title=f"Top {min(top, len(ranked))} Hotspots calibrados (evidencia verificable)")
@@ -202,14 +219,19 @@ def analyze(
 
     for item in ranked[:top]:
         f = item.snapshot
-        label = f"{f.path} [dim][essential][/dim]" if cfg.is_essential(f.path) else f.path
+        tags: list[str] = []
+        if item.is_interface:
+            tags.append("[cyan][interface][/cyan]")
+        if cfg.is_essential(f.path):
+            tags.append("[dim][essential][/dim]")
+        label = f"{f.path} {' '.join(tags)}" if tags else f.path
         row_cells = [
             label,
             f"{item.score*100:.0f}",
             str(f.commits),
             f"{f.fix_commits} ({f.fix_ratio*100:.0f}%)",
             f"{f.early_rework_rate*100:.0f}%",
-            str(f.max_func_cognitive),
+            "-" if item.is_interface else str(f.max_func_cognitive),
             f"{f.in_coupled_partners} ({f.coupling_cochanges})",
         ]
         if pr_all:
@@ -232,10 +254,12 @@ def analyze(
         cp_table.add_column("P(A|B)", justify="right")
         for pair in filtered_pairs[:8]:
             scope = "[yellow]cross[/yellow]" if getattr(pair, "cross_boundary", False) else "[dim]local[/dim]"
+            kind = classify_coupling_kind(pair.file_a, pair.file_b, interface_paths)
+            kind_suffix = " [cyan]iface[/cyan]" if kind != "src-src" else ""
             cp_table.add_row(
                 pair.file_a,
                 pair.file_b,
-                scope,
+                f"{scope}{kind_suffix}",
                 str(pair.co_changes),
                 f"{pair.confidence_a_to_b*100:.0f}%",
                 f"{pair.confidence_b_to_a*100:.0f}%",
@@ -292,10 +316,11 @@ def diff(
     )
     diff_res = diff_repo_ast(str(repo_path), base, head, include_tests=include_tests)
 
-    cal = calibrate_from_backtest(full.backtest)
+    cal = calibrate_from_backtest(full.backtest, config=cfg)
     ranked = score_hotspots(
         [f for f in full.snapshot.files if not cfg.is_ignored(f.path)],
         cal.weights,
+        config=cfg,
     )
 
     report = evaluate_diff_impact(
@@ -312,6 +337,11 @@ def diff(
         typer.echo(render_diff_markdown(report, cal))
     else:
         ref_label = f"{base}..{head}" if head else f"{base} -> working tree"
+        contract_seg = (
+            f" | Contratos tocados: [bold cyan]{report.contract_changes}[/bold cyan]"
+            if report.contract_changes
+            else ""
+        )
         console.print(
             Panel(
                 f"[bold]Usury Diff[/bold] ({ref_label})  "
@@ -319,8 +349,10 @@ def diff(
                 f"Archivos modificados en diff: [bold]{len(diff_res.changed_files)}[/bold] | "
                 f"Hotspots criticos tocados: [bold]{report.critical_hotspot_hits}[/bold] | "
                 f"Regresiones de MaxFnCog: [bold]{report.complexity_regressions}[/bold] | "
-                f"Posibles co-cambios olvidados: [bold]{len(report.missing_partners)}[/bold]",
-                border_style="yellow" if (report.critical_hotspot_hits or report.missing_partners) else "green",
+                f"Posibles co-cambios olvidados: [bold]{len(report.missing_partners)}[/bold]{contract_seg}",
+                border_style="yellow"
+                if (report.critical_hotspot_hits or report.missing_partners or report.contract_changes)
+                else "green",
             )
         )
 
@@ -335,7 +367,9 @@ def diff(
 
             for t in report.touched_files:
                 score_s = f"{t.hotspot.score*100:.0f} (#{t.rank})" if t.hotspot and t.rank else "nuevo"
-                if t.ast_delta and t.ast_delta.after_max_func_cog is not None:
+                if t.is_interface:
+                    cog_s = "[cyan]contract[/cyan]"
+                elif t.ast_delta and t.ast_delta.after_max_func_cog is not None:
                     b_c = t.ast_delta.before_max_func_cog
                     a_c = t.ast_delta.after_max_func_cog
                     if b_c is None:
@@ -353,12 +387,14 @@ def diff(
                     else "-"
                 )
                 note = _format_driver_evidence(t.hotspot) if t.hotspot else "sin historial"
+                if t.is_interface:
+                    note = f"[interface] {note}"
                 if t.is_essential:
                     note = f"[essential] {note}"
                 t_table.add_row(t.path, score_s, cog_s, sloc_s, fix_s, note)
             console.print(t_table)
         else:
-            console.print("[dim]No se modificaron archivos Python/Rust trackeados en este diff.[/dim]")
+            console.print("[dim]No se modificaron archivos soportados trackeados en este diff.[/dim]")
 
         if report.missing_partners:
             console.print()
@@ -400,6 +436,7 @@ def backtest(
 ) -> None:
     """Audita si las metricas medidas en T1 predicen realmente los bugs y rework futuros en T2."""
     repo_path = _validate_repo(repo)
+    cfg = load_config(repo_path)
     bt = backtest_repo(
         str(repo_path),
         max_commits=max_commits,
@@ -409,16 +446,21 @@ def backtest(
         half_life_days=half_life_days,
         include_tests=include_tests,
     )
-    cal = calibrate_from_backtest(bt)
+    cal = calibrate_from_backtest(bt, config=cfg)
     _render_calibration_panel(cal, bt.elapsed_ms, bt.total_commits)
 
-    if not bt.rows:
+    audit_rows = [
+        r
+        for r in (bt.eval_rows if cal.validation_mode == "rolling-oos" else bt.rows)
+        if not cfg.is_ignored(r.t1.path)
+    ]
+    if not audit_rows:
         console.print("[yellow]No hay suficientes archivos para correr el backtest.[/yellow]")
         return
 
-    p_table = Table(title="Calibracion por pilar (T1 -> dolor futuro en T2)")
+    p_table = Table(title="Calibracion por pilar (fit T1 -> T2)")
     p_table.add_column("Pilar", style="cyan")
-    p_table.add_column("Spearman ρ (T1->T2)", justify="right")
+    p_table.add_column("Spearman rho (T1->T2)", justify="right")
     p_table.add_column("Peso calibrado", justify="right", style="bold")
     for p in PILLAR_NAMES:
         p_table.add_row(
@@ -428,26 +470,27 @@ def backtest(
         )
     console.print(p_table)
 
-    scored_t1 = score_hotspots([r.t1 for r in bt.rows], cal.weights)
-    row_by_path = {r.t1.path: r for r in bt.rows}
+    scored_eval = score_hotspots([r.t1 for r in audit_rows], cal.weights, config=cfg)
+    row_by_path = {r.t1.path: r for r in audit_rows}
+    win_label = "T1+T2 -> held-out T3" if cal.validation_mode == "rolling-oos" else "T1 -> T2 (in-sample)"
 
     console.print()
-    bt_table = Table(title="Backtest real: Top 10 alertados al final de T1 vs realidad en T2")
+    bt_table = Table(title=f"Backtest ({win_label}): Top 10 alertados vs realidad futura")
     bt_table.add_column("Archivo", style="cyan", overflow="fold")
-    bt_table.add_column("Score T1", justify="right")
-    bt_table.add_column("T1 Fixes", justify="right")
-    bt_table.add_column("T1 MaxFnCog", justify="right")
-    bt_table.add_column("T1 CoChanges", justify="right")
-    bt_table.add_column("-> T2 Fixes (real)", justify="right", style="bold")
-    bt_table.add_column("-> T2 Rework (lin)", justify="right")
+    bt_table.add_column("Score", justify="right")
+    bt_table.add_column("Hist. Fixes", justify="right")
+    bt_table.add_column("MaxFnCog", justify="right")
+    bt_table.add_column("CoChanges", justify="right")
+    bt_table.add_column("-> Future Fixes", justify="right", style="bold")
+    bt_table.add_column("-> Future Rework", justify="right")
 
-    for item in scored_t1[:10]:
+    for item in scored_eval[:10]:
         r = row_by_path[item.snapshot.path]
         bt_table.add_row(
             r.t1.path,
             f"{item.score*100:.0f}",
             str(r.t1.fix_commits),
-            str(r.t1.max_func_cognitive),
+            "-" if item.is_interface else str(r.t1.max_func_cognitive),
             str(r.t1.coupling_cochanges),
             str(r.t2_fix_commits),
             str(r.t2_rework_lines),

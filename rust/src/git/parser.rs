@@ -18,17 +18,17 @@ fn normalize_git_path(raw: &str) -> String {
 fn parse_diff_git_header(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix("diff --git ")?;
     // Formato estandar sin comillas: `a/foo.py b/bar.py`
-    if let Some(after_a) = rest.strip_prefix("a/") {
-        if let Some((old_p, new_p)) = after_a.split_once(" b/") {
-            return Some((normalize_git_path(old_p), normalize_git_path(new_p)));
-        }
+    if let Some(after_a) = rest.strip_prefix("a/")
+        && let Some((old_p, new_p)) = after_a.split_once(" b/")
+    {
+        return Some((normalize_git_path(old_p), normalize_git_path(new_p)));
     }
     // Formato con comillas (espacios o escapes): `"a/foo bar.py" "b/foo bar.py"`
-    if let Some(after_q) = rest.strip_prefix("\"a/") {
-        if let Some((old_p, tail)) = after_q.split_once("\" \"b/") {
-            let new_p = tail.strip_suffix('"').unwrap_or(tail);
-            return Some((normalize_git_path(old_p), normalize_git_path(new_p)));
-        }
+    if let Some(after_q) = rest.strip_prefix("\"a/")
+        && let Some((old_p, tail)) = after_q.split_once("\" \"b/")
+    {
+        let new_p = tail.strip_suffix('"').unwrap_or(tail);
+        return Some((normalize_git_path(old_p), normalize_git_path(new_p)));
     }
     None
 }
@@ -148,10 +148,10 @@ pub fn parse_git_patch_output(stdout: &str) -> Vec<CommitRecord> {
                     cur.new_path = normalize_git_path(new_r);
                 } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
                     cur.is_binary = true;
-                } else if line.starts_with("@@ -") {
-                    if let Some(hunk) = parse_hunk_header(line) {
-                        cur.hunks.push(hunk);
-                    }
+                } else if line.starts_with("@@ -")
+                    && let Some(hunk) = parse_hunk_header(line)
+                {
+                    cur.hunks.push(hunk);
                 }
             }
         }
@@ -181,6 +181,8 @@ pub fn load_git_commits(repo_path: &Path, max_commits: usize) -> Result<Vec<Comm
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)
+        .arg("-c")
+        .arg("core.quotepath=false")
         .arg("log")
         .arg(&limit)
         .arg("--no-merges")
@@ -216,29 +218,32 @@ pub fn map_head_paths_to_past(
 
     for commit in future_commits_chrono.iter().rev() {
         for ch in &commit.changes {
-            if ch.old_path != ch.new_path {
-                if let Some(current) = mapping.get_mut(&ch.head_path) {
-                    if *current == ch.new_path {
-                        *current = ch.old_path.clone();
-                    }
-                }
+            if ch.old_path != ch.new_path
+                && let Some(current) = mapping.get_mut(&ch.head_path)
+                && *current == ch.new_path
+            {
+                *current = ch.old_path.clone();
             }
         }
     }
     mapping
 }
 
-/// Lista los archivos modificados entre `base_ref` y `head_ref` (o el working tree si head_ref es None).
-pub fn list_changed_files(
+/// Lista archivos modificados entre `base_ref` y `head_ref` (o working tree si head_ref es None),
+/// preservando `(old_path_at_base, new_path_at_head)` en renames para no perder el AST base.
+pub fn list_changed_files_with_renames(
     repo_path: &Path,
     base_ref: &str,
     head_ref: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<(Option<String>, String)>, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(repo_path)
+        .arg("-c")
+        .arg("core.quotepath=false")
         .arg("diff")
-        .arg("--name-only")
+        .arg("--name-status")
+        .arg("--find-renames")
         .arg("--diff-filter=ACMR");
 
     match head_ref {
@@ -260,13 +265,34 @@ pub fn list_changed_files(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut files: Vec<String> = stdout
-        .lines()
-        .map(normalize_git_path)
-        .filter(|p| !p.is_empty())
-        .collect();
-    files.sort();
-    files.dedup();
+    let mut files: Vec<(Option<String>, String)> = Vec::new();
+    for line in stdout.lines() {
+        let mut parts = line.split('\t');
+        let Some(status) = parts.next() else {
+            continue;
+        };
+        if status.starts_with('R') || status.starts_with('C') {
+            if let (Some(old_raw), Some(new_raw)) = (parts.next(), parts.next()) {
+                let old_p = normalize_git_path(old_raw);
+                let new_p = normalize_git_path(new_raw);
+                if !new_p.is_empty() {
+                    files.push((if old_p.is_empty() { None } else { Some(old_p) }, new_p));
+                }
+            }
+        } else if let Some(path_raw) = parts.next() {
+            let p = normalize_git_path(path_raw);
+            if !p.is_empty() {
+                let base_p = if status.starts_with('A') {
+                    None
+                } else {
+                    Some(p.clone())
+                };
+                files.push((base_p, p));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+    files.dedup_by(|a, b| a.1 == b.1);
     Ok(files)
 }
 

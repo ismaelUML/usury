@@ -6,7 +6,7 @@ use regex::Regex;
 
 use crate::ast::is_supported_source;
 use crate::git::rework::FileReworkTracker;
-use crate::git::{is_cross_boundary, CommitRecord, CouplingPair, FileGitSignals};
+use crate::git::{is_cross_boundary, is_test_or_noise, CommitRecord, CouplingPair, FileGitSignals};
 
 static FIX_COMMIT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(fix|fixes|fixed|bug|bugfix|hotfix|revert|regression|crash|broken|workaround)\b")
@@ -42,6 +42,7 @@ pub fn aggregate_git_signals(
     rework_window_days: u64,
     min_co_changes: usize,
     half_life_days: f64,
+    include_tests: bool,
 ) -> (HashMap<String, FileGitSignals>, Vec<CouplingPair>) {
     let mut commits_by_file: HashMap<String, usize> = HashMap::new();
     let mut added_by_file: HashMap<String, usize> = HashMap::new();
@@ -70,6 +71,9 @@ pub fn aggregate_git_signals(
 
         for ch in &commit.changes {
             if !is_supported_source(&ch.head_path) {
+                continue;
+            }
+            if !include_tests && is_test_or_noise(&ch.head_path) {
                 continue;
             }
             let path = &ch.head_path;
@@ -254,7 +258,7 @@ mod tests {
         let day = 86_400;
         let commits = vec![
             make_commit(
-                1 * day,
+                day,
                 "a@x.com",
                 "feat core",
                 &[
@@ -380,7 +384,7 @@ mod tests {
             ),
         ];
 
-        let (signals, pairs) = aggregate_git_signals(&commits, 14, 3, 180.0);
+        let (signals, pairs) = aggregate_git_signals(&commits, 14, 3, 180.0, false);
         let hub = signals.get("core/hub.rs").expect("hub presente");
         let leaf = signals.get("billing/leaf.rs").expect("leaf presente");
 
@@ -429,7 +433,7 @@ mod tests {
             ),
         ];
 
-        let (signals, _) = aggregate_git_signals(&commits, 14, 3, 180.0);
+        let (signals, _) = aggregate_git_signals(&commits, 14, 3, 180.0, false);
         let old = signals.get("old.py").unwrap();
         let recent = signals.get("recent.py").unwrap();
 
@@ -438,5 +442,28 @@ mod tests {
         assert!((recent.decayed_commits - 1.0).abs() < 1e-6);
         assert!((old.decayed_churn - 50.0).abs() < 1e-6);
         assert!((recent.decayed_churn - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_files_do_not_inflate_production_coupling_when_excluded() {
+        let day = 86_400;
+        let h = vec![Hunk {
+            old_start: 0,
+            old_count: 0,
+            new_start: 1,
+            new_count: 5,
+        }];
+        let commits = vec![
+            make_commit(day, "a@x.com", "feat 1", &[("src/auth.py", h.clone()), ("tests/test_auth.py", h.clone())]),
+            make_commit(2 * day, "a@x.com", "feat 2", &[("src/auth.py", h.clone()), ("tests/test_auth.py", h.clone())]),
+            make_commit(3 * day, "a@x.com", "feat 3", &[("src/auth.py", h.clone()), ("tests/test_auth.py", h.clone())]),
+        ];
+
+        let (signals, pairs) = aggregate_git_signals(&commits, 14, 3, 180.0, false);
+        let auth = signals.get("src/auth.py").expect("auth presente");
+        assert_eq!(auth.coupling_cochanges, 0);
+        assert_eq!(auth.cross_boundary_cochanges, 0);
+        assert_eq!(auth.in_coupled_partners, 0);
+        assert!(pairs.is_empty());
     }
 }

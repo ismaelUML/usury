@@ -17,6 +17,7 @@ class UsuryConfig:
 
     ignore: tuple[str, ...] = field(default_factory=tuple)
     essential_modules: tuple[str, ...] = field(default_factory=tuple)
+    interfaces: tuple[str, ...] = field(default_factory=tuple)
     hotspot_score_threshold: float = 0.75
     min_missing_coupling_conf: float = 0.45
 
@@ -27,6 +28,14 @@ class UsuryConfig:
     def is_essential(self, rel_path: str) -> bool:
         norm = rel_path.replace("\\", "/")
         return any(fnmatch.fnmatch(norm, pat) for pat in self.essential_modules)
+
+    def is_interface(self, rel_path: str, ast_is_interface: bool = False) -> bool:
+        if ast_is_interface:
+            return True
+        if not self.interfaces:
+            return False
+        norm = rel_path.replace("\\", "/")
+        return any(fnmatch.fnmatch(norm, pat) for pat in self.interfaces)
 
 
 def load_config(repo_path: Path) -> UsuryConfig:
@@ -40,6 +49,7 @@ def load_config(repo_path: Path) -> UsuryConfig:
     return UsuryConfig(
         ignore=tuple(str(p) for p in raw.get("ignore", [])),
         essential_modules=tuple(str(p) for p in raw.get("essential_modules", [])),
+        interfaces=tuple(str(p) for p in raw.get("interfaces", [])),
         hotspot_score_threshold=float(raw.get("hotspot_score_threshold", 0.75)),
         min_missing_coupling_conf=float(raw.get("min_missing_coupling_conf", 0.45)),
     )

@@ -26,11 +26,24 @@ pub trait LanguageSpec: Sync {
     fn extensions(&self) -> &'static [&'static str];
     fn language(&self) -> Language;
     fn function_kinds(&self) -> &'static [&'static str];
+    fn contract_kinds(&self) -> &'static [&'static str];
     fn nesting_kinds(&self) -> &'static [&'static str];
     fn flat_kinds(&self) -> &'static [&'static str];
     fn comment_kinds(&self) -> &'static [&'static str];
     fn is_boolean_op(&self, kind: &str, op_text: Option<&str>) -> bool;
     fn line_comment_prefix(&self) -> &'static str;
+
+    fn is_contract_node(&self, node: Node<'_>, _source: &[u8]) -> bool {
+        self.contract_kinds().contains(&node.kind())
+    }
+
+    fn is_stub_function(&self, _node: Node<'_>, _source: &[u8]) -> bool {
+        false
+    }
+
+    fn is_ignored_guard(&self, _node: Node<'_>, _source: &[u8]) -> bool {
+        false
+    }
 }
 
 static PY_SPEC: PythonSpec = PythonSpec;
@@ -65,6 +78,8 @@ pub struct FileAstSignals {
     pub max_func_lines: usize,
     pub func_count: usize,
     pub satd_count: usize,
+    pub contract_decl_count: usize,
+    pub is_interface: bool,
 }
 
 pub fn spec_for_path(path: &str) -> Option<&'static dyn LanguageSpec> {
@@ -100,6 +115,8 @@ struct WalkAcc {
     max_nesting: usize,
     max_func_lines: usize,
     func_count: usize,
+    executable_func_count: usize,
+    contract_decl_count: usize,
     satd_count: usize,
 }
 
@@ -122,12 +139,12 @@ fn node_op_text<'a>(node: Node<'a>, source: &'a [u8]) -> Option<&'a str> {
 }
 
 fn extract_function_name(node: Node<'_>, source: &[u8]) -> String {
-    if let Some(name_node) = node.child_by_field_name("name") {
-        if let Ok(text) = name_node.utf8_text(source) {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
+    if let Some(name_node) = node.child_by_field_name("name")
+        && let Ok(text) = name_node.utf8_text(source)
+    {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
         }
     }
     // En JS/TS muchas funciones son `const handlePay = (...) => {}` o `{ run: () => {} }`.
@@ -137,12 +154,12 @@ fn extract_function_name(node: Node<'_>, source: &[u8]) -> String {
             .child_by_field_name("name")
             .or_else(|| parent.child_by_field_name("key"))
             .or_else(|| parent.child_by_field_name("left"));
-        if let Some(pn) = parent_name {
-            if let Ok(text) = pn.utf8_text(source) {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() && trimmed.len() <= 64 {
-                    return trimmed.to_string();
-                }
+        if let Some(pn) = parent_name
+            && let Ok(text) = pn.utf8_text(source)
+        {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 64 {
+                return trimmed.to_string();
             }
         }
     }
@@ -158,16 +175,20 @@ fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: us
     let kind = node.kind();
 
     if spec.comment_kinds().contains(&kind) {
-        if let Ok(text) = node.utf8_text(source) {
-            if SATD_RE.is_match(text) {
-                acc.satd_count += 1;
-            }
+        if let Ok(text) = node.utf8_text(source)
+            && SATD_RE.is_match(text)
+        {
+            acc.satd_count += 1;
         }
         return acc;
     }
 
     if spec.function_kinds().contains(&kind) {
         acc.func_count = 1;
+        let is_stub = spec.is_stub_function(node, source);
+        if !is_stub {
+            acc.executable_func_count = 1;
+        }
         let own_len = (node.end_position().row - node.start_position().row) + 1;
         let own_line = node.start_position().row + 1;
         let own_name = extract_function_name(node, source);
@@ -191,6 +212,8 @@ fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: us
             acc.max_nesting = acc.max_nesting.max(child_acc.max_nesting);
             acc.max_func_lines = acc.max_func_lines.max(child_acc.max_func_lines);
             acc.func_count += child_acc.func_count;
+            acc.executable_func_count += child_acc.executable_func_count;
+            acc.contract_decl_count += child_acc.contract_decl_count;
             acc.satd_count += child_acc.satd_count;
         }
         acc.score = own_body_cog;
@@ -198,7 +221,15 @@ fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: us
         return acc;
     }
 
+    if spec.is_contract_node(node, source) {
+        acc.contract_decl_count += 1;
+    }
+
     let mut next_nesting = nesting;
+    if spec.is_ignored_guard(node, source) {
+        // Static typing guards like Python's `if TYPE_CHECKING:` never run at runtime.
+        return acc;
+    }
     if spec.nesting_kinds().contains(&kind) {
         acc.score += 1 + nesting;
         next_nesting = nesting + 1;
@@ -236,10 +267,20 @@ fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: us
         acc.max_nesting = acc.max_nesting.max(child_acc.max_nesting);
         acc.max_func_lines = acc.max_func_lines.max(child_acc.max_func_lines);
         acc.func_count += child_acc.func_count;
+        acc.executable_func_count += child_acc.executable_func_count;
+        acc.contract_decl_count += child_acc.contract_decl_count;
         acc.satd_count += child_acc.satd_count;
     }
 
     acc
+}
+
+fn is_stub_file_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".d.ts")
+        || lower.ends_with(".d.mts")
+        || lower.ends_with(".d.cts")
+        || lower.ends_with(".pyi")
 }
 
 fn count_sloc(source: &[u8], comment_prefix: &str) -> usize {
@@ -263,6 +304,8 @@ pub fn analyze_source_bytes(path: &str, source: &[u8]) -> Option<FileAstSignals>
     } else {
         0.0
     };
+    let is_interface = is_stub_file_path(path)
+        || (acc.contract_decl_count > 0 && acc.executable_func_count == 0 && acc.score == 0);
 
     Some(FileAstSignals {
         path: path.to_string(),
@@ -277,6 +320,8 @@ pub fn analyze_source_bytes(path: &str, source: &[u8]) -> Option<FileAstSignals>
         max_func_lines: acc.max_func_lines,
         func_count: acc.func_count,
         satd_count: acc.satd_count,
+        contract_decl_count: acc.contract_decl_count,
+        is_interface,
     })
 }
 
@@ -303,15 +348,14 @@ pub fn extract_ast_at_commit(
         return Ok(HashMap::new());
     }
 
-    let head_paths: Vec<&String> = head_to_commit_path.keys().collect();
+    let mut head_and_commit: Vec<(&String, &String)> = Vec::with_capacity(head_to_commit_path.len());
     let mut spec_input = String::new();
-    for hp in &head_paths {
-        if let Some(cp) = head_to_commit_path.get(*hp) {
-            spec_input.push_str(commit_sha);
-            spec_input.push(':');
-            spec_input.push_str(cp);
-            spec_input.push('\n');
-        }
+    for (hp, cp) in head_to_commit_path {
+        head_and_commit.push((hp, cp));
+        spec_input.push_str(commit_sha);
+        spec_input.push(':');
+        spec_input.push_str(cp);
+        spec_input.push('\n');
     }
 
     let mut child = Command::new("git")
@@ -325,15 +369,27 @@ pub fn extract_ast_at_commit(
         .spawn()
         .map_err(|e| format!("no se pudo ejecutar git cat-file: {e}"))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(spec_input.as_bytes())
-            .map_err(|e| format!("error escribiendo stdin a git cat-file: {e}"))?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("error esperando git cat-file: {e}"))?;
+    // Write stdin on a scoped thread while wait_with_output() drains stdout/stderr;
+    // otherwise large monorepos fill the OS pipe buffer and deadlock git cat-file.
+    let mut stdin = child.stdin.take();
+    let (write_res, wait_res) = std::thread::scope(|s| {
+        let writer = s.spawn(move || -> Result<(), String> {
+            if let Some(mut pipe) = stdin.take() {
+                pipe.write_all(spec_input.as_bytes())
+                    .map_err(|e| format!("error escribiendo stdin a git cat-file: {e}"))?;
+            }
+            Ok(())
+        });
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("error esperando git cat-file: {e}"));
+        let w = writer
+            .join()
+            .unwrap_or_else(|_| Err("panic escribiendo stdin a git cat-file".to_string()));
+        (w, output)
+    });
+    write_res?;
+    let output = wait_res?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -342,9 +398,9 @@ pub fn extract_ast_at_commit(
 
     let data = &output.stdout;
     let mut pos = 0usize;
-    let mut blobs: Vec<(String, Vec<u8>)> = Vec::with_capacity(head_paths.len());
+    let mut blobs: Vec<(String, String, Vec<u8>)> = Vec::with_capacity(head_and_commit.len());
 
-    for hp in head_paths {
+    for (hp, cp) in head_and_commit {
         if pos >= data.len() {
             break;
         }
@@ -370,13 +426,19 @@ pub fn extract_ast_at_commit(
         if pos + size > data.len() {
             break;
         }
-        blobs.push((hp.clone(), data[pos..pos + size].to_vec()));
+        blobs.push((hp.clone(), cp.clone(), data[pos..pos + size].to_vec()));
         pos += size + 1;
     }
 
     let parsed = blobs
         .par_iter()
-        .filter_map(|(hp, bytes)| analyze_source_bytes(hp, bytes).map(|s| (hp.clone(), s)))
+        .filter_map(|(hp, cp, bytes)| {
+            // Parse with the historical extension (e.g. .js before rename to .ts) while keying by HEAD path
+            let mut sig = analyze_source_bytes(cp, bytes)
+                .or_else(|| analyze_source_bytes(hp, bytes))?;
+            sig.path = hp.clone();
+            Some((hp.clone(), sig))
+        })
         .collect();
 
     Ok(parsed)
@@ -499,8 +561,91 @@ func Compute(vals []int, active bool) int {
     #[test]
     fn dynamic_glob_patterns_cover_all_registered_languages() {
         let globs = supported_glob_patterns();
-        for expected in ["*.py", "*.rs", "*.ts", "*.tsx", "*.js", "*.go"] {
+        for expected in ["*.py", "*.pyi", "*.rs", "*.ts", "*.tsx", "*.js", "*.go"] {
             assert!(globs.iter().any(|g| g == expected), "falta {expected}");
         }
+    }
+
+    #[test]
+    fn classifies_pure_contracts_vs_implementations_across_languages() {
+        let ts_iface = br#"
+export interface BillingPort {
+    charge(amount: number): Promise<void>;
+}
+export type Currency = "USD" | "ARS";
+"#;
+        let ts_sig = analyze_source_bytes("src/ports/billing.ts", ts_iface).unwrap();
+        assert!(ts_sig.is_interface);
+        assert!(ts_sig.contract_decl_count >= 2);
+
+        let ts_dts = br#"export declare const VERSION: string;"#;
+        assert!(analyze_source_bytes("types/env.d.ts", ts_dts).unwrap().is_interface);
+
+        let ts_mixed = br#"
+export interface BillingPort { charge(x: number): void; }
+export function run(x: number): number { return x > 0 ? x : 0; }
+"#;
+        assert!(!analyze_source_bytes("src/billing.ts", ts_mixed).unwrap().is_interface);
+
+        let rs_trait = br#"
+pub struct Invoice { pub cents: i64 }
+pub trait PaymentGateway {
+    fn authorize(&self, inv: &Invoice) -> Result<(), String>;
+}
+"#;
+        let rs_sig = analyze_source_bytes("src/ports.rs", rs_trait).unwrap();
+        assert!(rs_sig.is_interface);
+        assert!(rs_sig.contract_decl_count >= 2);
+
+        let rs_default_impl = br#"
+pub trait PaymentGateway {
+    fn authorize(&self, cents: i64) -> bool {
+        cents > 0
+    }
+}
+"#;
+        assert!(!analyze_source_bytes("src/gateway.rs", rs_default_impl).unwrap().is_interface);
+
+        let go_iface = br#"package ports
+type Store interface {
+    Get(id string) ([]byte, error)
+}
+"#;
+        assert!(analyze_source_bytes("ports/store.go", go_iface).unwrap().is_interface);
+
+        let py_protocol = br#"
+from typing import Protocol
+
+class LedgerPort(Protocol):
+    def record(self, amount: int) -> None:
+        """Persist ledger movement."""
+        ...
+
+    def rollback(self, tx_id: str) -> None:
+        raise NotImplementedError
+"#;
+        let py_sig = analyze_source_bytes("app/ports.py", py_protocol).unwrap();
+        assert!(py_sig.is_interface);
+
+        let py_stub = b"def compute(x: int) -> int: ...\n";
+        assert!(analyze_source_bytes("app/core.pyi", py_stub).unwrap().is_interface);
+
+        let py_typing_mod = br#"
+import typing as t
+if t.TYPE_CHECKING:
+    from pkg import Response
+Handler = t.Callable[[str], int]
+Value = t.Union[str, bytes]
+"#;
+        let py_typing_sig = analyze_source_bytes("app/typing.py", py_typing_mod).unwrap();
+        assert!(py_typing_sig.is_interface);
+        assert_eq!(py_typing_sig.cognitive_complexity, 0);
+
+        let py_impl = br#"
+class LedgerService:
+    def record(self, amount: int) -> int:
+        return amount + 1
+"#;
+        assert!(!analyze_source_bytes("app/service.py", py_impl).unwrap().is_interface);
     }
 }

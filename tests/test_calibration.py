@@ -8,6 +8,7 @@ from usury.calibration import (
     calibrate_from_backtest,
     score_hotspots,
 )
+from usury.config import UsuryConfig
 
 
 @dataclass
@@ -40,6 +41,8 @@ class _FakeFile:
     max_func_lines: int = 30
     func_count: int = 4
     satd_count: int = 0
+    contract_decl_count: int = 0
+    is_interface: bool = False
 
 
 @dataclass
@@ -162,3 +165,85 @@ def test_single_maintainer_disables_degenerate_social_friction() -> None:
     assert cal.weights["social_friction"] == 0.0
     assert abs(sum(cal.weights[p] for p in PILLAR_NAMES) - 1.0) < 1e-9
     assert "Single-maintainer" in cal.social_note
+
+
+def test_interfaces_excluded_from_complexity_percentiles_and_reweighted() -> None:
+    src_files = [
+        _FakeFile(path=f"src/impl_{i}.ts", sloc=100 + i * 20, max_func_cognitive=2 + i * 3)
+        for i in range(4)
+    ]
+    # Pure contracts have 0 complexity; unstable_port has heavy churn + coupling
+    iface_files = [
+        _FakeFile(
+            path="src/ports/unstable_port.ts",
+            commits=60,
+            churn_lines=900,
+            authors=8,
+            coupling_cochanges=80,
+            in_coupled_partners=5,
+            sloc=40,
+            max_func_cognitive=0,
+            func_count=0,
+            contract_decl_count=4,
+            is_interface=True,
+        ),
+        _FakeFile(
+            path="src/ports/stable_types.d.ts",
+            commits=3,
+            churn_lines=10,
+            authors=1,
+            sloc=20,
+            max_func_cognitive=0,
+            func_count=0,
+            contract_decl_count=2,
+            is_interface=True,
+        ),
+    ]
+
+    ranked_src_only = score_hotspots(src_files, PRIOR_WEIGHTS)
+    ranked_mixed = score_hotspots(src_files + iface_files, PRIOR_WEIGHTS)
+
+    src_only_comp = {x.snapshot.path: x.pillar_percentiles["complexity_peak"] for x in ranked_src_only}
+    mixed_by_path = {x.snapshot.path: x for x in ranked_mixed}
+
+    # Zero-complexity interfaces must NOT shift src complexity_peak percentiles
+    for path, expected_comp in src_only_comp.items():
+        assert abs(mixed_by_path[path].pillar_percentiles["complexity_peak"] - expected_comp) < 1e-9
+
+    unstable = mixed_by_path["src/ports/unstable_port.ts"]
+    assert unstable.is_interface is True
+    assert unstable.pillar_percentiles["complexity_peak"] == 0.0
+    assert unstable.effective_weights["complexity_peak"] == 0.0
+    assert abs(sum(unstable.effective_weights.values()) - 1.0) < 1e-9
+    assert unstable.dominant_pillar != "complexity_peak"
+    # Weight redistribution ensures a churning, coupled contract scores near the top, not capped at 0.75
+    assert unstable.score > 0.90
+
+
+def test_config_ignore_filters_backtest_rows() -> None:
+    rows = [
+        _FakeRow(
+            t1=_FakeFile(path=f"generated/pb_{i}.py", commits=50, churn_lines=5000),
+            t2_commits=10,
+            t2_fix_commits=5,
+            t2_rework_lines=100,
+            t2_churn_lines=200,
+        )
+        for i in range(10)
+    ] + [
+        _FakeRow(
+            t1=_FakeFile(path=f"src/app_{i}.py", commits=10 + i, churn_lines=100 + i * 10),
+            t2_commits=3,
+            t2_fix_commits=1,
+            t2_rework_lines=10,
+            t2_churn_lines=30,
+        )
+        for i in range(10)
+    ]
+    cfg = UsuryConfig(ignore=("generated/*",))
+    cal = calibrate_from_backtest(
+        _FakeBacktest(300, 150, 150, "sha", rows, eval_rows=rows, t3_commits=100),
+        config=cfg,
+    )
+    assert cal.sample_size == 10
+    assert cal.eval_sample_size == 10

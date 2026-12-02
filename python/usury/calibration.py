@@ -6,6 +6,7 @@ import numpy as np
 from scipy.stats import rankdata, spearmanr
 
 from usury._core import PyBacktestData, PyFileSnapshot, PyTemporalRow
+from usury.config import UsuryConfig
 from usury.github_evidence import FilePrFriction
 
 PILLAR_NAMES = ("movement", "complexity_peak", "social_friction", "blast_radius")
@@ -71,6 +72,35 @@ class ScoredHotspot:
     score: float
     pillar_percentiles: dict[str, float]
     dominant_pillar: str
+    is_interface: bool = False
+    effective_weights: dict[str, float] = field(default_factory=dict)
+
+
+def _is_interface_file(f: PyFileSnapshot, config: UsuryConfig | None = None) -> bool:
+    ast_flag = bool(getattr(f, "is_interface", False))
+    if config is not None:
+        return config.is_interface(f.path, ast_is_interface=ast_flag)
+    return ast_flag
+
+
+def effective_weights_for_role(
+    weights: dict[str, float],
+    is_interface: bool,
+) -> dict[str, float]:
+    """
+    Pure interface/contract files carry zero control-flow complexity by design.
+    Drop complexity_peak for them and renormalize the remaining active pillars so
+    an unstable, heavily-coupled public contract isn't artificially capped at ~75.
+    """
+    if not is_interface or weights.get("complexity_peak", 0.0) <= 0.0:
+        return dict(weights)
+    rem = {p: (0.0 if p == "complexity_peak" else weights.get(p, 0.0)) for p in PILLAR_NAMES}
+    total = sum(rem.values())
+    if total <= 1e-12:
+        fallback_pillars = [p for p in PILLAR_NAMES if p != "complexity_peak"]
+        eq = 1.0 / len(fallback_pillars)
+        return {p: (0.0 if p == "complexity_peak" else eq) for p in PILLAR_NAMES}
+    return {p: v / total for p, v in rem.items()}
 
 
 def _pct_rank(values: np.ndarray) -> np.ndarray:
@@ -88,11 +118,14 @@ def _safe_spearman(x: np.ndarray, y: np.ndarray) -> float:
     return float(rho) if np.isfinite(rho) else 0.0
 
 
-def _compute_pillar_matrix(files: list[PyFileSnapshot]) -> dict[str, np.ndarray]:
+def _compute_pillar_matrix(
+    files: list[PyFileSnapshot],
+    is_iface_mask: np.ndarray | None = None,
+) -> dict[str, np.ndarray]:
     """
-    Reduce las senales crudas a 4 pilares ortogonales en percentiles [0..1] relativos al repo.
-    Usa senales con decaimiento temporal cuando estan presentes para que archivos viejos
-    ya refactorizados se enfrien naturalmente.
+    Reduce raw signals to 4 orthogonal percentiles [0..1] relative to the repo.
+    Computes complexity_peak across implementation (`src`) files only so stub/interface
+    files (max_func_cognitive == 0) never inflate real src percentiles.
     """
     churn_vals = [
         getattr(f, "decayed_churn", f.churn_lines)
@@ -115,18 +148,43 @@ def _compute_pillar_matrix(files: list[PyFileSnapshot]) -> dict[str, np.ndarray]
 
     p_churn = _pct_rank(np.log1p(churn_vals))
     p_commits = _pct_rank(np.log1p(commit_vals))
-    p_max_cog = _pct_rank(np.log1p([f.max_func_cognitive for f in files]))
-    p_sloc = _pct_rank(np.log1p([f.sloc for f in files]))
     p_authors = _pct_rank(np.log1p([f.authors for f in files]))
     p_cochanges = _pct_rank(np.log1p(cochange_vals))
     p_in_coup = _pct_rank(np.log1p([f.in_coupled_partners for f in files]))
 
+    raw_cog = np.log1p([f.max_func_cognitive for f in files])
+    raw_sloc = np.log1p([f.sloc for f in files])
+    if is_iface_mask is not None and np.any(is_iface_mask) and np.any(~is_iface_mask):
+        src_idx = ~is_iface_mask
+        comp = np.zeros(len(files), dtype=float)
+        comp[src_idx] = 0.60 * _pct_rank(raw_cog[src_idx]) + 0.40 * _pct_rank(raw_sloc[src_idx])
+    elif is_iface_mask is not None and np.all(is_iface_mask):
+        comp = np.zeros(len(files), dtype=float)
+    else:
+        comp = 0.60 * _pct_rank(raw_cog) + 0.40 * _pct_rank(raw_sloc)
+
     return {
         "movement": 0.60 * p_churn + 0.40 * p_commits,
-        "complexity_peak": 0.60 * p_max_cog + 0.40 * p_sloc,
+        "complexity_peak": comp,
         "social_friction": p_authors,
         "blast_radius": 0.65 * p_cochanges + 0.35 * p_in_coup,
     }
+
+
+def _score_matrix(
+    pillars: dict[str, np.ndarray],
+    weights: dict[str, float],
+    is_iface_mask: np.ndarray,
+) -> np.ndarray:
+    n = len(is_iface_mask)
+    if n == 0:
+        return np.zeros(0, dtype=float)
+    src_scores = sum(weights[p] * pillars[p] for p in PILLAR_NAMES)
+    if not np.any(is_iface_mask):
+        return src_scores
+    iface_w = effective_weights_for_role(weights, is_interface=True)
+    iface_scores = sum(iface_w[p] * pillars[p] for p in PILLAR_NAMES)
+    return np.where(is_iface_mask, iface_scores, src_scores)
 
 
 def _top_k_capture(scores: np.ndarray, future_fixes: np.ndarray, frac: float = 0.20) -> float:
@@ -219,16 +277,25 @@ def _fit_weights_from_rows(
     prior: dict[str, float],
     social_disabled: bool,
     pr_friction: dict[str, FilePrFriction] | None = None,
+    config: UsuryConfig | None = None,
 ) -> tuple[dict[str, float], dict[str, float], float, bool, int]:
     n = len(fit_rows)
     t1_files = [r.t1 for r in fit_rows]
-    pillars = _compute_pillar_matrix(t1_files)
+    iface_mask = np.array([_is_interface_file(f, config) for f in t1_files], dtype=bool)
+    pillars = _compute_pillar_matrix(t1_files, is_iface_mask=iface_mask)
     y_pain, _, pr_enriched, pr_matched = _build_future_pain(fit_rows, pr_friction=pr_friction)
 
-    pillar_rhos = {
-        p: (0.0 if (p == "social_friction" and social_disabled) else _safe_spearman(pillars[p], y_pain))
-        for p in PILLAR_NAMES
-    }
+    src_mask = ~iface_mask
+    pillar_rhos: dict[str, float] = {}
+    for p in PILLAR_NAMES:
+        if p == "social_friction" and social_disabled:
+            pillar_rhos[p] = 0.0
+        elif p == "complexity_peak" and np.any(iface_mask) and int(np.sum(src_mask)) >= 4:
+            # Fit complexity correlation on executable src files only so zero-complexity
+            # contracts do not bias complexity_peak's learned weight.
+            pillar_rhos[p] = _safe_spearman(pillars[p][src_mask], y_pain[src_mask])
+        else:
+            pillar_rhos[p] = _safe_spearman(pillars[p], y_pain)
 
     pos_rhos = {p: max(0.0, r) for p, r in pillar_rhos.items()}
     pos_sum = sum(pos_rhos.values())
@@ -249,9 +316,15 @@ def _fit_weights_from_rows(
 def calibrate_from_backtest(
     bt: PyBacktestData,
     t2_pr_friction: dict[str, FilePrFriction] | None = None,
+    t3_pr_friction: dict[str, FilePrFriction] | None = None,
+    config: UsuryConfig | None = None,
 ) -> CalibrationReport:
-    fit_rows = list(bt.rows)
-    eval_rows_raw = list(getattr(bt, "eval_rows", []))
+    fit_rows = [r for r in bt.rows if config is None or not config.is_ignored(r.t1.path)]
+    eval_rows_raw = [
+        r
+        for r in getattr(bt, "eval_rows", [])
+        if config is None or not config.is_ignored(r.t1.path)
+    ]
     top_author_share = float(getattr(bt, "top_author_share", 0.0))
     t3_commits = int(getattr(bt, "t3_commits", 0))
 
@@ -303,23 +376,26 @@ def calibrate_from_backtest(
 
     # 1. Ajuste de pesos estrictamente sobre T1 -> T2
     weights, pillar_rhos, lam, pr_enriched, pr_matched = _fit_weights_from_rows(
-        fit_rows, prior, social_disabled, pr_friction=t2_pr_friction
+        fit_rows, prior, social_disabled, pr_friction=t2_pr_friction, config=config
     )
 
     # 2. Evaluacion rolling-origin estrictamente out-of-sample (T1+T2 -> T3) cuando existe T3
     if len(eval_rows_raw) >= 8:
         eval_rows = eval_rows_raw
         validation_mode = "rolling-oos"
+        eval_pr_friction = t3_pr_friction
     else:
         eval_rows = fit_rows
         validation_mode = "in-sample-2win"
+        eval_pr_friction = t2_pr_friction
 
     eval_files = [r.t1 for r in eval_rows]
-    eval_pillars = _compute_pillar_matrix(eval_files)
-    eval_pain, eval_fixes_raw, _, _ = _build_future_pain(eval_rows, pr_friction=t2_pr_friction)
+    eval_iface_mask = np.array([_is_interface_file(f, config) for f in eval_files], dtype=bool)
+    eval_pillars = _compute_pillar_matrix(eval_files, is_iface_mask=eval_iface_mask)
+    eval_pain, eval_fixes_raw, _, _ = _build_future_pain(eval_rows, pr_friction=eval_pr_friction)
 
-    usury_scores = sum(weights[p] * eval_pillars[p] for p in PILLAR_NAMES)
-    fixed_prior_scores = sum(prior[p] * eval_pillars[p] for p in PILLAR_NAMES)
+    usury_scores = _score_matrix(eval_pillars, weights, eval_iface_mask)
+    fixed_prior_scores = _score_matrix(eval_pillars, prior, eval_iface_mask)
     loc_scores = np.array([float(f.sloc) for f in eval_files], dtype=float)
 
     usury_cap = _top_k_capture(usury_scores, eval_fixes_raw, frac=0.20)
@@ -407,24 +483,30 @@ def calibrate_from_backtest(
 def score_hotspots(
     files: list[PyFileSnapshot],
     weights: dict[str, float],
+    config: UsuryConfig | None = None,
 ) -> list[ScoredHotspot]:
     if not files:
         return []
 
-    pillars = _compute_pillar_matrix(files)
-    active_pillars = [p for p in PILLAR_NAMES if weights.get(p, 0.0) > 0.0] or list(PILLAR_NAMES)
+    iface_mask = np.array([_is_interface_file(f, config) for f in files], dtype=bool)
+    pillars = _compute_pillar_matrix(files, is_iface_mask=iface_mask)
     scored: list[ScoredHotspot] = []
 
     for i, f in enumerate(files):
+        is_iface = bool(iface_mask[i])
+        eff_w = effective_weights_for_role(weights, is_interface=is_iface)
+        active_pillars = [p for p in PILLAR_NAMES if eff_w.get(p, 0.0) > 0.0] or list(PILLAR_NAMES)
         pcts = {p: float(pillars[p][i]) for p in PILLAR_NAMES}
-        total = sum(weights[p] * pcts[p] for p in PILLAR_NAMES)
-        dominant = max(active_pillars, key=lambda p: (round(pcts[p], 4), weights[p]))
+        total = sum(eff_w[p] * pcts[p] for p in PILLAR_NAMES)
+        dominant = max(active_pillars, key=lambda p: (round(pcts[p], 4), eff_w[p]))
         scored.append(
             ScoredHotspot(
                 snapshot=f,
                 score=float(total),
                 pillar_percentiles=pcts,
                 dominant_pillar=dominant,
+                is_interface=is_iface,
+                effective_weights=eff_w,
             )
         )
 

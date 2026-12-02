@@ -5,6 +5,7 @@ from pathlib import Path
 
 from usury._core import analyze_with_backtest
 from usury.calibration import calibrate_from_backtest
+from usury.config import load_config
 
 
 def main() -> None:
@@ -28,7 +29,7 @@ def main() -> None:
             max_commits=args.max_commits,
             half_life_days=args.half_life_days,
         )
-        cal = calibrate_from_backtest(full.backtest)
+        cal = calibrate_from_backtest(full.backtest, config=load_config(resolved))
         b = cal.baselines
         print(
             f"| {resolved.name} | {full.elapsed_ms:.0f} | {cal.eval_sample_size} | "

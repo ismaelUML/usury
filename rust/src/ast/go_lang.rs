@@ -21,6 +21,10 @@ impl LanguageSpec for GoSpec {
         &["function_declaration", "method_declaration", "func_literal"]
     }
 
+    fn contract_kinds(&self) -> &'static [&'static str] {
+        &["interface_type", "struct_type"]
+    }
+
     fn nesting_kinds(&self) -> &'static [&'static str] {
         &[
             "if_statement",

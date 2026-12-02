@@ -59,7 +59,8 @@ impl FileReworkTracker {
     /// exacta de lineas borradas/reescritas que solapaban codigo agregado dentro de
     /// `window_secs`.
     pub fn apply_commit(&mut self, commit_ts: i64, window_secs: i64, hunks: &[Hunk]) -> usize {
-        self.spans.retain(|s| commit_ts - s.ts <= window_secs);
+        self.spans
+            .retain(|s| commit_ts.saturating_sub(s.ts) <= window_secs);
 
         if hunks.is_empty() {
             return 0;
@@ -117,11 +118,12 @@ impl FileReworkTracker {
         next_spans.sort_unstable_by_key(|s| (s.start, s.end));
         let mut merged: Vec<AddedSpan> = Vec::with_capacity(next_spans.len());
         for span in next_spans {
-            if let Some(last) = merged.last_mut() {
-                if last.ts == span.ts && last.end >= span.start {
-                    last.end = last.end.max(span.end);
-                    continue;
-                }
+            if let Some(last) = merged.last_mut()
+                && last.ts == span.ts
+                && last.end >= span.start
+            {
+                last.end = last.end.max(span.end);
+                continue;
             }
             merged.push(span);
         }
@@ -154,7 +156,7 @@ mod tests {
         let mut tracker = FileReworkTracker::default();
         // Dia 1: se agregan 50 lineas al final del archivo (lineas 500..550)
         let r1 = tracker.apply_commit(
-            1 * DAY,
+            DAY,
             WINDOW,
             &[Hunk {
                 old_start: 499,
@@ -184,7 +186,7 @@ mod tests {
         let mut tracker = FileReworkTracker::default();
         // Dia 1: agrega 10 lineas en 11..21 (0-based [10, 20))
         tracker.apply_commit(
-            1 * DAY,
+            DAY,
             WINDOW,
             &[Hunk {
                 old_start: 10,
@@ -226,7 +228,7 @@ mod tests {
         let mut tracker = FileReworkTracker::default();
         // Agrega 10 lineas en 11..21 ([10, 20))
         tracker.apply_commit(
-            1 * DAY,
+            DAY,
             WINDOW,
             &[Hunk {
                 old_start: 10,
@@ -267,7 +269,7 @@ mod tests {
     fn expires_spans_outside_rework_window() {
         let mut tracker = FileReworkTracker::default();
         tracker.apply_commit(
-            1 * DAY,
+            DAY,
             WINDOW,
             &[Hunk {
                 old_start: 0,

@@ -153,13 +153,54 @@ def test_diff_detects_missing_partner_and_complexity_regression() -> None:
 
 def test_config_marks_essential_and_ignores_patterns(tmp_path: Path) -> None:
     (tmp_path / ".usury.toml").write_text(
-        'ignore = ["generated/*"]\nessential_modules = ["src/payments/*"]\n',
+        'ignore = ["generated/*"]\nessential_modules = ["src/payments/*"]\ninterfaces = ["src/ports/*"]\n',
         encoding="utf-8",
     )
     cfg = load_config(tmp_path)
     assert cfg.is_ignored("generated/pb2.py")
     assert cfg.is_essential("src/payments/charge.py")
     assert not cfg.is_essential("src/ui/button.py")
+    assert cfg.is_interface("src/ports/billing.py")
+    assert cfg.is_interface("src/other.py", ast_is_interface=True)
+    assert not cfg.is_interface("src/ui/button.py")
+
+
+def test_diff_flags_contract_changes_and_interface_missing_partners() -> None:
+    iface_hs = ScoredHotspot(
+        snapshot=_FakeSnap(path="src/ports/billing.ts", max_func_cognitive=0),
+        score=0.86,
+        pillar_percentiles={
+            "movement": 0.9,
+            "complexity_peak": 0.0,
+            "social_friction": 0.7,
+            "blast_radius": 0.95,
+        },
+        dominant_pillar="blast_radius",
+        is_interface=True,
+    )
+    pair = _FakePair(
+        file_a="src/ports/billing.ts",
+        file_b="src/adapters/stripe.ts",
+        co_changes=14,
+        confidence_a_to_b=0.82,
+        confidence_b_to_a=0.50,
+    )
+    cfg = UsuryConfig(interfaces=("src/ports/*",))
+    report = evaluate_diff_impact(
+        base_ref="main",
+        head_ref="feat/port",
+        changed_files=["src/ports/billing.ts"],
+        ast_deltas=[],
+        ranked_hotspots=[iface_hs],
+        coupling_pairs=[pair],
+        config=cfg,
+    )
+    assert report.contract_changes == 1
+    assert report.touched_files[0].is_interface is True
+    assert report.missing_partners[0].changed_is_interface is True
+    md = render_diff_markdown(report, _sample_cal())
+    assert "`interface` (contract changed)" in md
+    assert "[Contract change]" in md
 
 
 def test_html_report_is_self_contained(tmp_path: Path) -> None:
@@ -174,12 +215,24 @@ def test_html_report_is_self_contained(tmp_path: Path) -> None:
         },
         dominant_pillar="complexity_peak",
     )
+    iface_hs = ScoredHotspot(
+        snapshot=_FakeSnap(path="src/ports/ledger.py", max_func_cognitive=0, worst_func_name=""),
+        score=0.81,
+        pillar_percentiles={
+            "movement": 0.85,
+            "complexity_peak": 0.0,
+            "social_friction": 0.6,
+            "blast_radius": 0.92,
+        },
+        dominant_pillar="blast_radius",
+        is_interface=True,
+    )
     out = generate_html_report(
         repo_name="demo-repo",
         total_commits=500,
         elapsed_ms=123.4,
         cal=_sample_cal(),
-        hotspots=[hs],
+        hotspots=[hs, iface_hs],
         coupling_pairs=[],
         config=UsuryConfig(),
         output_path=tmp_path / "report.html",
@@ -190,6 +243,7 @@ def test_html_report_is_self_contained(tmp_path: Path) -> None:
     assert "demo-repo" in html_text
     assert "HIGH CHURN + COMPLEXITY" in html_text
     assert "Complex bottleneck" in html_text
+    assert "Unstable interface" in html_text
     assert "compute_invoice" in html_text
     assert "line 84" in html_text
     assert "Exact Score Contribution" in html_text

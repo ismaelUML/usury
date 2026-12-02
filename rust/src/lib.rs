@@ -11,7 +11,9 @@ mod py_bindings {
 
     use crate::ast::{extract_ast_at_commit, extract_ast_files, is_supported_source, FileAstSignals};
     use crate::git::metrics::{aggregate_git_signals, compute_top_author_share};
-    use crate::git::parser::{list_changed_files, load_git_commits, map_head_paths_to_past};
+    use crate::git::parser::{
+        list_changed_files_with_renames, load_git_commits, map_head_paths_to_past,
+    };
     use crate::git::{is_test_or_noise, CouplingPair, FileGitSignals};
 
     #[pyclass(get_all)]
@@ -45,6 +47,8 @@ mod py_bindings {
         pub max_func_lines: usize,
         pub func_count: usize,
         pub satd_count: usize,
+        pub contract_decl_count: usize,
+        pub is_interface: bool,
     }
 
     impl PyFileSnapshot {
@@ -78,6 +82,8 @@ mod py_bindings {
                 max_func_lines: a.max_func_lines,
                 func_count: a.func_count,
                 satd_count: a.satd_count,
+                contract_decl_count: a.contract_decl_count,
+                is_interface: a.is_interface,
             }
         }
     }
@@ -167,6 +173,7 @@ mod py_bindings {
         pub after_cog: Option<usize>,
         pub before_max_nesting: Option<usize>,
         pub after_max_nesting: Option<usize>,
+        pub is_interface: bool,
     }
 
     #[pyclass(get_all)]
@@ -186,8 +193,13 @@ mod py_bindings {
         include_tests: bool,
     ) -> PyRepoSnapshot {
         let started = Instant::now();
-        let (git_map, pairs) =
-            aggregate_git_signals(commits, rework_days, min_co_changes, half_life_days);
+        let (git_map, pairs) = aggregate_git_signals(
+            commits,
+            rework_days,
+            min_co_changes,
+            half_life_days,
+            include_tests,
+        );
 
         let candidates: Vec<String> = git_map
             .iter()
@@ -240,9 +252,20 @@ mod py_bindings {
             .unwrap_or_default();
         let split_ts = feature_commits.last().map_or(0, |c| c.ts);
 
-        let (feat_git, _) =
-            aggregate_git_signals(feature_commits, rework_days, min_co_changes, half_life_days);
-        let (tgt_git, _) = aggregate_git_signals(target_commits, rework_days, min_co_changes, 0.0);
+        let (feat_git, _) = aggregate_git_signals(
+            feature_commits,
+            rework_days,
+            min_co_changes,
+            half_life_days,
+            include_tests,
+        );
+        let (tgt_git, _) = aggregate_git_signals(
+            target_commits,
+            rework_days,
+            min_co_changes,
+            0.0,
+            include_tests,
+        );
 
         let candidates: Vec<String> = feat_git
             .iter()
@@ -511,32 +534,43 @@ mod py_bindings {
 
         py.allow_threads(move || {
             let started = Instant::now();
-            let changed_files = list_changed_files(&path, &base, head.as_deref())
+            let changed_pairs = list_changed_files_with_renames(&path, &base, head.as_deref())
                 .map_err(PyRuntimeError::new_err)?;
-
-            let supported: Vec<String> = changed_files
+            let changed_files: Vec<String> = changed_pairs
                 .iter()
-                .filter(|p| is_supported_source(p) && (include_tests || !is_test_or_noise(p)))
-                .cloned()
+                .map(|(_, new_p)| new_p.clone())
                 .collect();
 
-            let path_map: std::collections::HashMap<String, String> = supported
+            let supported: Vec<(Option<String>, String)> = changed_pairs
+                .into_iter()
+                .filter(|(_, p)| is_supported_source(p) && (include_tests || !is_test_or_noise(p)))
+                .collect();
+
+            let base_path_map: std::collections::HashMap<String, String> = supported
+                .iter()
+                .filter_map(|(old_p, new_p)| {
+                    old_p.as_ref().map(|op| (new_p.clone(), op.clone()))
+                })
+                .collect();
+            let head_paths: Vec<String> = supported.iter().map(|(_, p)| p.clone()).collect();
+            let head_path_map: std::collections::HashMap<String, String> = head_paths
                 .iter()
                 .map(|p| (p.clone(), p.clone()))
                 .collect();
 
-            let before_map =
-                extract_ast_at_commit(&path, &base, &path_map).map_err(PyRuntimeError::new_err)?;
+            let before_map = extract_ast_at_commit(&path, &base, &base_path_map)
+                .map_err(PyRuntimeError::new_err)?;
             let after_map = match head.as_deref() {
-                Some(h) => extract_ast_at_commit(&path, h, &path_map)
+                Some(h) => extract_ast_at_commit(&path, h, &head_path_map)
                     .map_err(PyRuntimeError::new_err)?,
-                None => extract_ast_files(&path, &supported),
+                None => extract_ast_files(&path, &head_paths),
             };
 
-            let mut ast_deltas = Vec::with_capacity(supported.len());
-            for p in &supported {
+            let mut ast_deltas = Vec::with_capacity(head_paths.len());
+            for p in &head_paths {
                 let b = before_map.get(p);
                 let a = after_map.get(p);
+                let is_iface = a.map_or_else(|| b.is_some_and(|x| x.is_interface), |x| x.is_interface);
                 ast_deltas.push(PyAstDelta {
                     path: p.clone(),
                     before_sloc: b.map(|x| x.sloc),
@@ -549,6 +583,7 @@ mod py_bindings {
                     after_cog: a.map(|x| x.cognitive_complexity),
                     before_max_nesting: b.map(|x| x.max_nesting),
                     after_max_nesting: a.map(|x| x.max_nesting),
+                    is_interface: is_iface,
                 });
             }
 

@@ -35,9 +35,9 @@ Reproducible via `python scripts/bench.py <repo1> <repo2> ...` (Windows x64 MSVC
 
 | Repository | Core (ms) | Held-out N (T3) | OOS rho [95% CI] | Usury [95% CI] (Lift vs 20%) | Fixed Prior | Churn Only | Static AST | LOC Only |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **pallets/flask** *(Python)* | 1,059 | 19 | `+0.77 [+0.42,+0.93]` | **54.8%** `[34-77%]` (**2.7x**) | 54.8% | 52.4% | 56.0% | 61.9% |
-| **pallets/werkzeug** *(Python)* | 1,364 | 29 | `+0.59 [+0.21,+0.90]` | **35.5%** `[22-46%]` (**1.8x**) | 35.5% | 26.3% | 34.2% | 34.2% |
-| **BurntSushi/ripgrep** *(Rust)* | 943 | 58 | `+0.62 [+0.43,+0.75]` | **49.4%** `[37-65%]` (**2.5x**) | 49.4% | 43.4% | 51.8% | 42.2% |
+| **pallets/flask** *(Python)* | 1,046 | 19 | `+0.77 [+0.42,+0.92]` | **54.8%** `[33-76%]` (**2.7x**) | 54.8% | 52.4% | 56.0% | 61.9% |
+| **pallets/werkzeug** *(Python)* | 1,445 | 29 | `+0.60 [+0.23,+0.90]` | **36.5%** `[22-56%]` (**1.8x**) | 36.5% | 38.5% | 36.5% | 36.5% |
+| **BurntSushi/ripgrep** *(Rust)* | 962 | 58 | `+0.62 [+0.40,+0.74]` | **50.6%** `[32-64%]` (**2.5x**) | 50.6% | 43.4% | 51.8% | 42.2% |
 
 **What these numbers honestly show:**
 - Across all three repositories, the lower bound of Usury's 95% bootstrap CI stays strictly above the 20% random baseline (`1.8x` to `2.7x` lift).
@@ -56,11 +56,12 @@ Reproducible via `python scripts/bench.py <repo1> <repo2> ...` (Windows x64 MSVC
 ## Features
 
 - **`usury analyze <repo>`**: runs rolling out-of-sample self-audit against 5 baselines with 95% bootstrap CIs, pinpoints the exact worst function and line (`fn:line`), flags cross-boundary temporal coupling, and supports `--half-life-days`.
-- **`usury analyze <repo> --html report.html`**: exports a single **100% offline HTML ledger report** (zero CDN links, light & dark modes) with baseline comparison bars, Priority Ledger cards with 4-pillar mini-bars and tailored advice, collision-free Risk Quadrants, Temporal Coupling network, searchable module table, and click-to-inspect exact score math.
-- **`usury analyze <repo> --github owner/repo`**: optionally ingests merged PR review friction (`CHANGES_REQUESTED` + review threads via GitHub GraphQL with 24h local cache) and blends PR friction into evaluation without temporal leakage.
-- **`usury diff <repo> --base main --head HEAD`**: PR / branch companion reporting touched hotspots, exact `max_func_cognitive` AST deltas (before vs after), and **forgotten temporal co-change partners** (`--format markdown` for GitHub Actions PR comments, `--fail-on-regression` for optional CI gating).
+- **`usury analyze <repo> --html report.html`**: exports a single **100% offline HTML ledger report** (zero CDN links, dark default + light mode) with baseline comparison bars, Priority Ledger cards with 4-pillar mini-bars and tailored advice, collision-free Risk Quadrants, Temporal Coupling network, an interactive orthographic **3D CodeCity** with cross-boundary coupling arcs, searchable module table with `Src / Interfaces` filtering, and click-to-inspect exact score math.
+- **`usury analyze <repo> --github owner/repo`**: optionally ingests merged PR review friction (`CHANGES_REQUESTED` + review threads via GitHub GraphQL with 24h local cache) with strict `T2` vs. `T3` timestamp windowing so PR friction never leaks across rolling splits.
+- **`usury diff <repo> --base main --head HEAD`**: PR / branch companion reporting touched hotspots, rename-aware `max_func_cognitive` AST deltas, public contract changes (`interface` files), and **forgotten temporal co-change partners** (`--format markdown` for GitHub Actions PR comments, `--fail-on-regression` for optional CI gating).
 - **`usury backtest <repo>`**: full rolling out-of-sample audit table.
-- **`.usury.toml`**: ignore generated files and tag `essential_modules` (e.g. `payments`, `auth`) whose strict review rigor is *essential domain risk*, not accidental debt.
+- **`src` vs. `interfaces` awareness**: detects pure contract/stub files (`.d.ts`, `.pyi`, TypeScript interfaces/types, Rust pure traits/types, Go pure interfaces, Python `Protocol`/`ABC`/typing modules, plus explicit `.usury.toml` `interfaces` globs) so zero-complexity contracts do not distort `src` complexity percentiles and unstable public contracts get dedicated instability scoring and diagnostics.
+- **`.usury.toml`**: ignore generated files (across both snapshot and backtest), tag `interfaces`, and tag `essential_modules` (e.g. `payments`, `auth`) whose strict review rigor is *essential domain risk*, not accidental debt.
 
 ---
 
@@ -150,6 +151,7 @@ Place `.usury.toml` at your repository root:
 ```toml
 ignore = ["**/generated/**", "migrations/**"]
 essential_modules = ["src/payments/**", "src/auth/**"]
+interfaces = ["**/ports/**", "**/interfaces/**", "**/types/**"]
 hotspot_score_threshold = 0.75
 min_missing_coupling_conf = 0.45
 ```

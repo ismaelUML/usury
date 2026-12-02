@@ -14,6 +14,7 @@ class TouchedFileImpact:
     rank: int | None
     is_essential: bool
     ast_delta: PyAstDelta | None
+    is_interface: bool = False
 
     @property
     def max_func_cog_delta(self) -> int | None:
@@ -38,6 +39,8 @@ class MissingPartnerWarning:
     missing_partner: str
     co_changes: int
     confidence: float
+    changed_is_interface: bool = False
+    partner_is_interface: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,21 @@ class DiffImpactReport:
     missing_partners: list[MissingPartnerWarning]
     critical_hotspot_hits: int
     complexity_regressions: int
+    contract_changes: int = 0
+
+
+def classify_coupling_kind(
+    file_a: str,
+    file_b: str,
+    interface_paths: set[str],
+) -> str:
+    a_iface = file_a in interface_paths
+    b_iface = file_b in interface_paths
+    if a_iface and b_iface:
+        return "interface-interface"
+    if a_iface or b_iface:
+        return "interface-src"
+    return "src-src"
 
 
 def evaluate_diff_impact(
@@ -64,10 +82,19 @@ def evaluate_diff_impact(
     }
     delta_by_path: dict[str, PyAstDelta] = {d.path: d for d in ast_deltas}
     changed_set = set(changed_files)
+    interface_paths: set[str] = {
+        item.snapshot.path
+        for item in ranked_hotspots
+        if item.is_interface or config.is_interface(item.snapshot.path, getattr(item.snapshot, "is_interface", False))
+    }
+    for d in ast_deltas:
+        if config.is_interface(d.path, bool(getattr(d, "is_interface", False))):
+            interface_paths.add(d.path)
 
     touched: list[TouchedFileImpact] = []
     critical_hits = 0
     regressions = 0
+    contract_changes = 0
 
     for path in changed_files:
         if config.is_ignored(path):
@@ -77,6 +104,7 @@ def evaluate_diff_impact(
         hs = rank_item[1] if rank_item else None
         delta = delta_by_path.get(path)
         essential = config.is_essential(path)
+        is_iface = path in interface_paths or config.is_interface(path)
 
         # Solo incluimos en el reporte de impacto archivos con historia o delta AST soportado
         if hs is None and delta is None:
@@ -88,9 +116,12 @@ def evaluate_diff_impact(
             rank=rank,
             is_essential=essential,
             ast_delta=delta,
+            is_interface=is_iface,
         )
         touched.append(impact)
 
+        if is_iface:
+            contract_changes += 1
         if hs is not None and not essential and hs.score >= config.hotspot_score_threshold:
             critical_hits += 1
         if impact.max_func_cog_delta is not None and impact.max_func_cog_delta > 0:
@@ -123,6 +154,8 @@ def evaluate_diff_impact(
                         missing_partner=pair.file_b,
                         co_changes=pair.co_changes,
                         confidence=pair.confidence_a_to_b,
+                        changed_is_interface=pair.file_a in interface_paths,
+                        partner_is_interface=pair.file_b in interface_paths,
                     )
                 )
         elif b_in and not a_in and pair.confidence_b_to_a >= min_conf:
@@ -135,10 +168,15 @@ def evaluate_diff_impact(
                         missing_partner=pair.file_a,
                         co_changes=pair.co_changes,
                         confidence=pair.confidence_b_to_a,
+                        changed_is_interface=pair.file_b in interface_paths,
+                        partner_is_interface=pair.file_a in interface_paths,
                     )
                 )
 
-    missing.sort(key=lambda m: (m.confidence * m.co_changes), reverse=True)
+    missing.sort(
+        key=lambda m: (1 if m.changed_is_interface else 0, m.confidence * m.co_changes),
+        reverse=True,
+    )
 
     return DiffImpactReport(
         base_ref=base_ref,
@@ -147,17 +185,19 @@ def evaluate_diff_impact(
         missing_partners=missing,
         critical_hotspot_hits=critical_hits,
         complexity_regressions=regressions,
+        contract_changes=contract_changes,
     )
 
 
 def render_diff_markdown(report: DiffImpactReport, cal: CalibrationReport) -> str:
     """Genera Markdown limpio listo para comentar automaticamente en un PR de GitHub."""
     ref_label = f"`{report.base_ref}..{report.head_ref}`" if report.head_ref else f"`{report.base_ref}` -> working tree"
+    mode_tag = "Rolling OOS `T2->T3`" if cal.validation_mode == "rolling-oos" else "`T1->T2`"
     lines = [
         f"## Usury PR Impact ({ref_label})",
         "",
         (
-            f"> Calibrated on this repo (`T1->T2` Spearman `ρ={cal.backtest_rho:+.2f}`, "
+            f"> Calibrated on this repo ({mode_tag} Spearman `rho={cal.backtest_rho:+.2f}`, "
             f"Top 20% captures **{cal.top20_bug_capture*100:.0f}%** of future fixes, "
             f"confidence: **{cal.confidence.upper()}**)."
         ),
@@ -165,7 +205,7 @@ def render_diff_markdown(report: DiffImpactReport, cal: CalibrationReport) -> st
     ]
 
     if not report.touched_files:
-        lines.append("No tracked Python/Rust files with hotspot history or AST changes in this diff.")
+        lines.append("No tracked source files with hotspot history or AST changes in this diff.")
         return "\n".join(lines)
 
     lines.extend(
@@ -179,7 +219,9 @@ def render_diff_markdown(report: DiffImpactReport, cal: CalibrationReport) -> st
 
     for t in report.touched_files:
         score_str = f"{t.hotspot.score*100:.0f} (#{t.rank})" if t.hotspot and t.rank else "new/low"
-        if t.ast_delta and t.ast_delta.after_max_func_cog is not None:
+        if t.is_interface:
+            cog_str = "contract"
+        elif t.ast_delta and t.ast_delta.after_max_func_cog is not None:
             before_c = t.ast_delta.before_max_func_cog
             after_c = t.ast_delta.after_max_func_cog
             if before_c is None:
@@ -197,6 +239,8 @@ def render_diff_markdown(report: DiffImpactReport, cal: CalibrationReport) -> st
             else "-"
         )
         notes = []
+        if t.is_interface:
+            notes.append("`interface` (contract changed)")
         if t.is_essential:
             notes.append("`essential`")
         if t.hotspot:
@@ -216,8 +260,9 @@ def render_diff_markdown(report: DiffImpactReport, cal: CalibrationReport) -> st
             ]
         )
         for m in report.missing_partners[:8]:
+            prefix = "[Contract change] " if m.changed_is_interface else ""
             lines.append(
-                f"- You changed `{m.changed_file}`, which co-changed with **`{m.missing_partner}`** "
+                f"- {prefix}You changed `{m.changed_file}`, which co-changed with **`{m.missing_partner}`** "
                 f"in **{m.confidence*100:.0f}%** of past commits ({m.co_changes}x)."
             )
 

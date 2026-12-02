@@ -27,6 +27,8 @@ class PyFileSnapshot:
     max_func_lines: int
     func_count: int
     satd_count: int
+    contract_decl_count: int
+    is_interface: bool
 
 class PyCouplingPair:
     file_a: str
@@ -81,6 +83,7 @@ class PyAstDelta:
     after_cog: int | None
     before_max_nesting: int | None
     after_max_nesting: int | None
+    is_interface: bool
 
 class PyDiffResult:
     changed_files: list[str]

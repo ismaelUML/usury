@@ -21,6 +21,16 @@ impl LanguageSpec for RustSpec {
         &["function_item"]
     }
 
+    fn contract_kinds(&self) -> &'static [&'static str] {
+        &[
+            "trait_item",
+            "type_item",
+            "struct_item",
+            "enum_item",
+            "function_signature_item",
+        ]
+    }
+
     fn nesting_kinds(&self) -> &'static [&'static str] {
         &[
             "if_expression",

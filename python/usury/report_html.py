@@ -6,8 +6,14 @@ from pathlib import Path
 
 from usury import __version__
 from usury._core import PyCouplingPair
-from usury.calibration import PILLAR_NAMES, CalibrationReport, ScoredHotspot
+from usury.calibration import (
+    PILLAR_NAMES,
+    CalibrationReport,
+    ScoredHotspot,
+    effective_weights_for_role,
+)
 from usury.config import UsuryConfig
+from usury.diff import classify_coupling_kind
 
 
 def _safe_json_for_script(obj: object) -> str:
@@ -29,6 +35,33 @@ def _recommended_action(
     fn_name = getattr(f, "worst_func_name", "")
     fn_line = getattr(f, "worst_func_line", 0)
     fn_ref = f"{fn_name} (line {fn_line})" if fn_name and fn_line else "the worst function"
+
+    if item.is_interface:
+        if p == "social_friction":
+            return (
+                "Contested interface",
+                (
+                    f"Split this shared contract by domain boundary -- modified by {f.authors} "
+                    f"authors across {f.commits} commits ({f.coupling_cochanges} co-changes)."
+                ),
+            )
+        if top_partner:
+            partner_path, conf, co, is_cross = top_partner
+            scope = "cross-boundary " if is_cross else ""
+            return (
+                "Unstable interface",
+                (
+                    f"Stabilize or version this public contract: changing it forced {scope}edits "
+                    f"in {partner_path} ({conf:.0f}% co-change, {co}x; {f.commits} total commits)."
+                ),
+            )
+        return (
+            "Unstable interface",
+            (
+                f"Stabilize or split this contract: touched in {f.commits} commits with "
+                f"{f.fix_commits} fixes and {f.coupling_cochanges} co-changes across callers."
+            ),
+        )
 
     if p == "complexity_peak":
         details: list[str] = []
@@ -148,9 +181,21 @@ def generate_html_report(
     for plist in partners_by_file.values():
         plist.sort(key=lambda x: float(x["conf"]) * int(x["coChanges"]), reverse=True)
 
+    iface_paths = {
+        item.snapshot.path
+        for item in hotspots
+        if item.is_interface
+        or config.is_interface(
+            item.snapshot.path,
+            bool(getattr(item.snapshot, "is_interface", False)),
+        )
+    }
+
     files_payload = []
     for rank, item in enumerate(hotspots, start=1):
         f = item.snapshot
+        is_iface = f.path in iface_paths
+        eff_w = item.effective_weights or effective_weights_for_role(cal.weights, is_iface)
         p_list = partners_by_file.get(f.path, [])
         top_p = (
             (
@@ -164,7 +209,7 @@ def generate_html_report(
         )
         diagnosis, action = _recommended_action(item, top_p)
         contributions = {
-            p: round(cal.weights[p] * item.pillar_percentiles[p] * 100, 1)
+            p: round(eff_w[p] * item.pillar_percentiles[p] * 100, 1)
             for p in PILLAR_NAMES
         }
         files_payload.append(
@@ -172,6 +217,7 @@ def generate_html_report(
                 "rank": rank,
                 "path": f.path,
                 "lang": f.language,
+                "role": "interface" if is_iface else "src",
                 "score": round(item.score * 100, 1),
                 "commits": f.commits,
                 "churn": f.churn_lines,
@@ -192,6 +238,7 @@ def generate_html_report(
                 "diagnosis": diagnosis,
                 "action": action,
                 "essential": config.is_essential(f.path),
+                "effWeights": {p: round(eff_w[p] * 100, 1) for p in PILLAR_NAMES},
                 "pillars": {p: round(item.pillar_percentiles[p] * 100, 1) for p in PILLAR_NAMES},
                 "contributions": contributions,
                 "partners": p_list[:6],
@@ -245,6 +292,7 @@ def generate_html_report(
                 "pBA": round(p.confidence_a_to_b * 100, 1),
                 "pAB": round(p.confidence_b_to_a * 100, 1),
                 "cross": bool(getattr(p, "cross_boundary", False)),
+                "kind": classify_coupling_kind(p.file_a, p.file_b, iface_paths),
             }
             for p in coupling_pairs[:25]
         ],
@@ -1067,6 +1115,17 @@ def generate_html_report(
     color: var(--accent);
     margin-left: 8px;
   }}
+  .iface-tag {{
+    display: inline-block;
+    font-family: var(--display);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    padding: 1px 5px;
+    border: 1px dashed var(--text-dim);
+    color: var(--text-dim);
+    margin-left: 8px;
+  }}
   code {{ font-family: var(--mono); font-size: 12.5px; }}
 
   /* Inspector Drawer */
@@ -1440,17 +1499,19 @@ let lastFocus = null;
 function openDrawer(f) {{
   lastFocus = document.activeElement;
   const pMeta = PILLAR_BY_KEY[f.driver];
-  const activePillars = PILLARS.filter(p => c.weights[p.key] > 0);
+  const weightsMap = f.effWeights || c.weights;
+  const activePillars = PILLARS.filter(p => (weightsMap[p.key] || 0) > 0);
   const terms = activePillars.map(p => f.contributions[p.key].toFixed(1)).join(" + ");
 
   const contribRows = PILLARS.map(p => {{
     const pct = Math.round(f.pillars[p.key]);
     const pts = f.contributions[p.key].toFixed(1);
-    const w = c.weights[p.key];
+    const w = weightsMap[p.key] || 0;
+    const offLabel = f.role === "interface" && p.key === "complexity_peak" ? "[INTERFACE]" : "[OFF]";
     return `
       <div class="pm-row" style="opacity:${{w === 0 ? "0.4" : "1"}}">
         <div class="pm-head">
-          <span class="label" style="color:var(${{p.cssVar}})">${{p.icon}} ${{p.short}} <span style="color:var(--text-dim);letter-spacing:0.04em">${{w === 0 ? "[OFF]" : `(p${{pct}} x ${{w}}%)`}}</span></span>
+          <span class="label" style="color:var(${{p.cssVar}})">${{p.icon}} ${{p.short}} <span style="color:var(--text-dim);letter-spacing:0.04em">${{w === 0 ? offLabel : `(p${{pct}} x ${{w}}%)`}}</span></span>
           <span style="font-family:var(--mono);font-size:12px">+${{pts}} pts</span>
         </div>
         <div class="pm-track"><div class="pm-fill" style="width:${{pct}}%;background:var(${{p.cssVar}})"></div></div>
@@ -1468,7 +1529,7 @@ function openDrawer(f) {{
   const scoreColor = f.score >= 85 ? "var(--risk)" : "var(--text)";
 
   document.getElementById("drawerContent").innerHTML = `
-    <div class="label">Rank #${{String(f.rank).padStart(2, "0")}} // ${{f.lang}}${{f.essential ? '<span class="ess-tag">essential</span>' : ''}}</div>
+    <div class="label">Rank #${{String(f.rank).padStart(2, "0")}} // ${{f.lang}} // ${{f.role === "interface" ? "interface" : "src"}}${{f.role === "interface" ? '<span class="iface-tag">interface</span>' : ''}}${{f.essential ? '<span class="ess-tag">essential</span>' : ''}}</div>
     <h3 style="margin:8px 0 10px;font-family:var(--mono);font-size:15px;font-weight:500;word-break:break-all;">${{f.path}}</h3>
     <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-bottom:14px;border-bottom:1px solid var(--line);">
       <span class="label" style="color:var(${{pMeta.cssVar}})">${{pMeta.icon}} ${{f.diagnosis}}</span>
@@ -1485,7 +1546,7 @@ function openDrawer(f) {{
       <div><div class="label">Commits / Churn</div><div class="v">${{f.commits}} <span style="font-size:12px;color:var(--text-dim)">(${{f.churn.toLocaleString()}}L)</span></div></div>
       <div><div class="label">Fix Commits (KW)</div><div class="v">${{f.fixes}} <span style="font-size:12px;color:var(--text-dim)">(${{f.fixRatio}}%)</span></div></div>
       <div><div class="label">Hunk Rework (&le;14d)</div><div class="v">${{f.reworkRate}}%</div></div>
-      <div><div class="label">Worst Function</div><div class="v">${{f.maxFnCog}} <span style="font-size:12px;color:var(--text-dim)">(${{f.maxFnLines}}L)</span></div>${{f.worstFnName ? `<div style="font-family:var(--mono);font-size:11px;color:var(--text-dim);margin-top:3px;word-break:break-all">${{f.worstFnName}}:${{f.worstFnLine}}</div>` : ""}}</div>
+      <div><div class="label">${{f.role === "interface" ? "Module Role" : "Worst Function"}}</div><div class="v">${{f.role === "interface" ? "Contract" : `${{f.maxFnCog}} <span style="font-size:12px;color:var(--text-dim)">(${{f.maxFnLines}}L)</span>`}}</div>${{f.role !== "interface" && f.worstFnName ? `<div style="font-family:var(--mono);font-size:11px;color:var(--text-dim);margin-top:3px;word-break:break-all">${{f.worstFnName}}:${{f.worstFnLine}}</div>` : ""}}</div>
       <div><div class="label">Distinct Authors</div><div class="v">${{f.authors}}</div></div>
       <div><div class="label">SLOC / Nesting</div><div class="v">${{f.sloc}} <span style="font-size:12px;color:var(--text-dim)">(d${{f.maxNesting}})</span></div></div>
     </div>
@@ -1523,15 +1584,16 @@ DATA.files.slice(0, 3).forEach(f => {{
   const pMeta = PILLAR_BY_KEY[f.driver];
   const scoreColor = f.score >= 85 ? "var(--risk)" : "var(--text)";
 
+  const weightsMap = f.effWeights || c.weights;
   const pillarBarsHtml = PILLARS.map(p => {{
     const pct = Math.round(f.pillars[p.key]);
     const pts = f.contributions[p.key];
-    const off = c.weights[p.key] === 0;
+    const off = (weightsMap[p.key] || 0) === 0;
     return `
       <div class="mp-row" style="opacity:${{off ? "0.35" : "1"}}">
         <span class="mp-label">${{p.short}}</span>
         <div class="mp-track"><div class="mp-fill" style="width:${{pct}}%;background:var(${{p.cssVar}})"></div></div>
-        <span class="mp-pts">+${{pts.toFixed(0)}}</span>
+        <span class="mp-pts">${{off ? "--" : `+${{pts.toFixed(0)}}`}}</span>
       </div>`;
   }}).join("");
 
@@ -1549,7 +1611,7 @@ DATA.files.slice(0, 3).forEach(f => {{
           <div class="label" style="font-size:9.5px;margin-top:3px;">Risk Score</div>
         </div>
       </div>
-      <div class="lc-file">${{sp.name}}${{f.essential ? '<span class="ess-tag">essential</span>' : ''}}</div>
+      <div class="lc-file">${{sp.name}}${{f.role === "interface" ? '<span class="iface-tag">interface</span>' : ''}}${{f.essential ? '<span class="ess-tag">essential</span>' : ''}}</div>
       <div class="lc-path">${{sp.dir}}</div>
       <div class="lc-driver-line"><span style="color:var(${{pMeta.cssVar}})">${{pMeta.icon}}</span> ${{f.diagnosis}}</div>
       <p class="lc-action">${{f.action}}</p>
@@ -1561,7 +1623,7 @@ DATA.files.slice(0, 3).forEach(f => {{
       <div class="lc-telemetry" style="margin-top:14px;">
         <span><b>${{f.fixes}}</b> fixes (${{f.fixRatio}}%)</span>
         <span><b>${{f.reworkRate}}%</b> rework</span>
-        <span>fn <b>${{f.maxFnCog}}</b></span>
+        <span>${{f.role === "interface" ? "<b>contract</b>" : `fn <b>${{f.maxFnCog}}</b>`}}</span>
         <span><b>${{f.cochanges}}</b> co-chg</span>
       </div>
       <div class="lc-foot">
@@ -1692,7 +1754,13 @@ function renderCharts() {{
     [...files].reverse().forEach(f => {{
       const d = dotByRank[f.rank];
       const strokeCol = cssColor(PILLAR_BY_KEY[f.driver].cssVar);
-      parts.push(`<circle tabindex="0" role="button" aria-label="#${{f.rank}} ${{f.path}}, score ${{f.score}}, ${{f.diagnosis}}" data-rank="${{f.rank}}" cx="${{d.x.toFixed(1)}}" cy="${{d.y.toFixed(1)}}" r="${{d.r.toFixed(1)}}" fill="${{strokeCol}}" fill-opacity="0.22" stroke="${{strokeCol}}" stroke-width="1.2" style="cursor:pointer"/>`);
+      if (f.role === "interface") {{
+        const r = Math.max(4.5, d.r * 0.85);
+        const pts = `${{d.x.toFixed(1)}},${{(d.y - r).toFixed(1)}} ${{(d.x + r).toFixed(1)}},${{d.y.toFixed(1)}} ${{d.x.toFixed(1)}},${{(d.y + r).toFixed(1)}} ${{(d.x - r).toFixed(1)}},${{d.y.toFixed(1)}}`;
+        parts.push(`<polygon class="sdot" tabindex="0" role="button" aria-label="#${{f.rank}} ${{f.path}} (interface), score ${{f.score}}, ${{f.diagnosis}}" data-rank="${{f.rank}}" points="${{pts}}" fill="${{surface}}" stroke="${{strokeCol}}" stroke-width="1.3" style="cursor:pointer"/>`);
+      }} else {{
+        parts.push(`<circle class="sdot" tabindex="0" role="button" aria-label="#${{f.rank}} ${{f.path}}, score ${{f.score}}, ${{f.diagnosis}}" data-rank="${{f.rank}}" cx="${{d.x.toFixed(1)}}" cy="${{d.y.toFixed(1)}}" r="${{d.r.toFixed(1)}}" fill="${{strokeCol}}" fill-opacity="0.22" stroke="${{strokeCol}}" stroke-width="1.2" style="cursor:pointer"/>`);
+      }}
     }});
 
     const placedBoxes = [];
@@ -1711,7 +1779,7 @@ function renderCharts() {{
 
     svg.innerHTML = parts.join("");
     const byRank = Object.fromEntries(files.map(f => [f.rank, f]));
-    svg.querySelectorAll("circle").forEach(el => {{
+    svg.querySelectorAll(".sdot").forEach(el => {{
       const f = byRank[Number(el.dataset.rank)];
       el.addEventListener("mousemove", ev => showTip(ev,
         `#${{f.rank}} ${{f.path}}<br/>SCORE ${{f.score}} // ${{f.diagnosis.toUpperCase()}}<br/>` +
@@ -1855,9 +1923,10 @@ function renderCharts() {{
   bondList.innerHTML = visPairs.map(p => {{
     const maxConf = Math.max(p.pBA, p.pAB);
     const crossTag = p.cross ? '<span class="cross-tag">cross</span>' : '';
+    const ifaceTag = p.kind && p.kind !== "src-src" ? '<span class="iface-tag">iface</span>' : '';
     return `
-      <div class="bond-row" title="Conditional co-change probability: P(B|A)=${{p.pBA}}%, P(A|B)=${{p.pAB}}%">
-        <div class="bond-files">${{shortOf(p.a)}} &harr; ${{shortOf(p.b)}} <span style="color:var(--text-dim)">(${{p.coChanges}}x)</span>${{crossTag}}</div>
+      <div class="bond-row" title="Conditional co-change probability: P(B|A)=${{p.pBA}}%, P(A|B)=${{p.pAB}}% (${{p.kind || "src-src"}})">
+        <div class="bond-files">${{shortOf(p.a)}} &harr; ${{shortOf(p.b)}} <span style="color:var(--text-dim)">(${{p.coChanges}}x)</span>${{crossTag}}${{ifaceTag}}</div>
         <div class="bond-right">
           <div class="bond-bar"><div style="width:${{maxConf}}%"></div></div>
           <span style="color:${{maxConf >= 50 ? "var(--p-coup)" : "var(--text-dim)"}};min-width:34px;text-align:right">${{maxConf.toFixed(0)}}%</span>
@@ -2124,21 +2193,25 @@ function renderCodeCity() {{
 
   ordered.forEach(({{ b, h }}) => {{
     const f = b.file;
+    const isIface = f.role === "interface";
+    const effH = isIface && cityState.metric === "maxFnCog" ? 0.03 : h;
     const isHover = cityState.hoveredPath === f.path;
     const isHigh = f.score >= 85;
     const pillarCol = cssColor(PILLAR_BY_KEY[f.driver].cssVar);
-    const edgeCol = isHover ? accentCol : (isHigh ? riskCol : pillarCol);
+    const edgeCol = isHover ? accentCol : (isHigh ? riskCol : (isIface ? accentCol : pillarCol));
 
     const p000 = proj(b.x0, 0, b.z0), p100 = proj(b.x1, 0, b.z0);
     const p101 = proj(b.x1, 0, b.z1), p001 = proj(b.x0, 0, b.z1);
-    const p010 = proj(b.x0, h, b.z0), p110 = proj(b.x1, h, b.z0);
-    const p111 = proj(b.x1, h, b.z1), p011 = proj(b.x0, h, b.z1);
+    const p010 = proj(b.x0, effH, b.z0), p110 = proj(b.x1, effH, b.z0);
+    const p111 = proj(b.x1, effH, b.z1), p011 = proj(b.x0, effH, b.z1);
 
     const faceX = showPosX ? [p100, p101, p111, p110] : [p001, p000, p010, p011];
     const faceZ = showPosZ ? [p001, p101, p111, p011] : [p100, p000, p010, p110];
     const faceTop = [p010, p110, p111, p011];
 
-    const drawFace = (pts, fillStyle, strokeStyle, lw) => {{
+    const drawFace = (pts, fillStyle, strokeStyle, lw, dashed = false) => {{
+      ctx.save();
+      if (dashed) ctx.setLineDash([3, 3]);
       ctx.beginPath();
       ctx.moveTo(pts[0][0], pts[0][1]);
       for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
@@ -2148,19 +2221,20 @@ function renderCodeCity() {{
       ctx.strokeStyle = strokeStyle;
       ctx.lineWidth = lw;
       ctx.stroke();
+      ctx.restore();
     }};
 
     const lw = isHover ? 1.6 : (isHigh ? 1.15 : 0.85);
     const sideStroke = hexWithAlpha(edgeCol, isHover ? 1 : (isHigh ? 0.85 : 0.58));
-    // Opaque body prevents wireframe spaghetti; subtle face luminance separates X vs Z planes
-    drawFace(faceX, surfCol, sideStroke, lw);
-    drawFace(faceX, hexWithAlpha(edgeCol, isHover ? 0.24 : (isDark ? 0.08 : 0.11)), sideStroke, lw);
-    drawFace(faceZ, surfCol, sideStroke, lw);
-    drawFace(faceZ, hexWithAlpha(edgeCol, isHover ? 0.16 : (isDark ? 0.04 : 0.06)), sideStroke, lw);
-    drawFace(faceTop, surfCol, hexWithAlpha(edgeCol, isHover ? 1 : 0.92), lw);
-    drawFace(faceTop, hexWithAlpha(edgeCol, isHover ? 0.45 : (isHigh ? 0.28 : 0.16)), hexWithAlpha(edgeCol, isHover ? 1 : 0.92), lw);
+    // Opaque body prevents wireframe spaghetti; dashed edges visually separate interface contracts from src towers
+    drawFace(faceX, surfCol, sideStroke, lw, isIface);
+    drawFace(faceX, hexWithAlpha(edgeCol, isHover ? 0.24 : (isDark ? 0.08 : 0.11)), sideStroke, lw, isIface);
+    drawFace(faceZ, surfCol, sideStroke, lw, isIface);
+    drawFace(faceZ, hexWithAlpha(edgeCol, isHover ? 0.16 : (isDark ? 0.04 : 0.06)), sideStroke, lw, isIface);
+    drawFace(faceTop, surfCol, hexWithAlpha(edgeCol, isHover ? 1 : 0.92), lw, isIface);
+    drawFace(faceTop, hexWithAlpha(edgeCol, isHover ? 0.45 : (isHigh ? 0.28 : 0.16)), hexWithAlpha(edgeCol, isHover ? 1 : 0.92), lw, isIface);
 
-    roofPos[f.path] = {{ x: b.cx, y: h, z: b.cz, screen: proj(b.cx, h, b.cz) }};
+    roofPos[f.path] = {{ x: b.cx, y: effH, z: b.cz, screen: proj(b.cx, effH, b.cz) }};
     hitPolys.push({{ file: f, faces: [faceTop, faceX, faceZ] }});
   }});
 
@@ -2399,7 +2473,9 @@ if (safeGet("usury_compact") === "1") applyDensity(true);
 densityBtn.addEventListener("click", () => applyDensity(!modTable.classList.contains("compact")));
 
 // 03 / Module Table + Filters
-let activeDriver = "all", sortCol = "score", sortAsc = false;
+let activeDriver = "all", activeRole = "all", sortCol = "score", sortAsc = false;
+const ifaceCount = DATA.files.filter(f => f.role === "interface").length;
+const srcCount = DATA.files.length - ifaceCount;
 const tabDefs = [
   {{ id: "all", label: "All (" + DATA.files.length + ")" }},
   ...PILLARS.map(p => ({{
@@ -2411,10 +2487,20 @@ const tabsEl = document.getElementById("filterTabs");
 
 function setActiveDriver(id) {{
   activeDriver = id;
-  tabsEl.querySelectorAll(".ghost-btn").forEach(btn => {{
+  tabsEl.querySelectorAll(".ghost-btn[data-id]").forEach(btn => {{
     const on = btn.dataset.id === id;
     btn.classList.toggle("active", on);
     btn.setAttribute("aria-selected", on ? "true" : "false");
+  }});
+  renderTable();
+}}
+
+function setActiveRole(role) {{
+  activeRole = role;
+  tabsEl.querySelectorAll(".ghost-btn[data-role]").forEach(btn => {{
+    const on = btn.dataset.role === role;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
   }});
   renderTable();
 }}
@@ -2431,11 +2517,28 @@ tabDefs.forEach(def => {{
   tabsEl.appendChild(b);
 }});
 
+if (ifaceCount > 0) {{
+  [
+    {{ role: "src", label: `Src (${{srcCount}})` }},
+    {{ role: "interface", label: `Interfaces (${{ifaceCount}})` }},
+  ].forEach(def => {{
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.role = def.role;
+    b.className = "ghost-btn subtle";
+    b.setAttribute("aria-pressed", "false");
+    b.textContent = def.label;
+    b.addEventListener("click", () => setActiveRole(activeRole === def.role ? "all" : def.role));
+    tabsEl.appendChild(b);
+  }});
+}}
+
 function renderTable() {{
   const q = document.getElementById("searchInput").value.trim().toLowerCase();
   const rows = DATA.files
     .filter(f => activeDriver === "all" || f.driver === activeDriver)
-    .filter(f => !q || f.path.toLowerCase().includes(q) || f.diagnosis.toLowerCase().includes(q))
+    .filter(f => activeRole === "all" || f.role === activeRole)
+    .filter(f => !q || f.path.toLowerCase().includes(q) || f.diagnosis.toLowerCase().includes(q) || (f.role || "").includes(q))
     .slice()
     .sort((a, b) => {{
       const va = a[sortCol], vb = b[sortCol];
@@ -2450,7 +2553,7 @@ function renderTable() {{
     return `
       <tr tabindex="0" data-rank="${{f.rank}}" aria-label="Row #${{f.rank}} ${{f.path}}, ${{f.diagnosis}}, score ${{f.score}}">
         <td style="font-family:var(--mono);color:var(--text-dim)">${{String(f.rank).padStart(2, "0")}}</td>
-        <td><code>${{f.path}}</code>${{f.essential ? '<span class="ess-tag">essential</span>' : ''}}</td>
+        <td><code>${{f.path}}</code>${{f.role === "interface" ? '<span class="iface-tag">interface</span>' : ''}}${{f.essential ? '<span class="ess-tag">essential</span>' : ''}}</td>
         <td>
           <button type="button" class="diag-filter-btn" data-filter="${{f.driver}}" style="color:var(${{pMeta.cssVar}})" title="Filter table by ${{f.diagnosis}}">
             ${{pMeta.icon}} ${{f.diagnosis}}
@@ -2465,7 +2568,7 @@ function renderTable() {{
         <td class="num">${{f.commits}}</td>
         <td class="num">${{f.fixes}} <span style="color:var(--text-dim)">(${{f.fixRatio}}%)</span></td>
         <td class="num">${{f.reworkRate}}%</td>
-        <td class="num">${{f.maxFnCog}}</td>
+        <td class="num">${{f.role === "interface" ? '<span style="color:var(--text-dim)">contract</span>' : f.maxFnCog}}</td>
         <td class="num">${{f.cochanges}}</td>
       </tr>`;
   }}).join("");

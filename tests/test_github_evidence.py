@@ -82,6 +82,18 @@ def test_pr_aggregation_filters_by_timestamp_and_skips_mega_prs() -> None:
     assert agg["a.py"].avg_friction == 8.0
     assert agg["a.py"].pr_count == 1
 
+    # Strict upper bound excludes T3 PRs from T2 fitting window
+    prs_with_t3 = [
+        *prs,
+        PullRequestRecord(
+            number=4, merged_at_ts=2500, review_threads=9, changes_requested=3, files=("t3_only.py",)
+        ),
+    ]
+    t2_only = aggregate_pr_friction(prs_with_t3, after_ts=1000, before_ts=2000)
+    t3_only = aggregate_pr_friction(prs_with_t3, after_ts=2000)
+    assert "t3_only.py" not in t2_only
+    assert set(t3_only.keys()) == {"t3_only.py"}
+
 
 def test_pr_enriched_calibration_uses_t2_review_friction() -> None:
     # Aca fixes/rework en T2 son planos, pero la friccion de PR en T2 sigue exactamente a max_func_cognitive

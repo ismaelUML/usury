@@ -22,12 +22,21 @@ const JS_TS_NESTING_KINDS: &[&str] = &[
 
 const JS_TS_FLAT_KINDS: &[&str] = &["else_clause"];
 const JS_TS_COMMENT_KINDS: &[&str] = &["comment"];
+const TS_CONTRACT_KINDS: &[&str] = &[
+    "interface_declaration",
+    "type_alias_declaration",
+    "ambient_declaration",
+    "abstract_class_declaration",
+    "method_signature",
+    "function_signature",
+];
 
 /// Spec parametrizado para la familia JS/TS/TSX: comparten exactamente las mismas
 /// reglas de control de flujo y operadores, solo cambia la gramatica y extensiones.
 pub struct JsFamilySpec {
     name: &'static str,
     extensions: &'static [&'static str],
+    contract_kinds: &'static [&'static str],
     grammar: fn() -> Language,
 }
 
@@ -46,6 +55,10 @@ impl LanguageSpec for JsFamilySpec {
 
     fn function_kinds(&self) -> &'static [&'static str] {
         JS_TS_FUNCTION_KINDS
+    }
+
+    fn contract_kinds(&self) -> &'static [&'static str] {
+        self.contract_kinds
     }
 
     fn nesting_kinds(&self) -> &'static [&'static str] {
@@ -72,17 +85,20 @@ impl LanguageSpec for JsFamilySpec {
 pub const TS_SPEC: JsFamilySpec = JsFamilySpec {
     name: "typescript",
     extensions: &["ts", "mts", "cts"],
+    contract_kinds: TS_CONTRACT_KINDS,
     grammar: || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
 };
 
 pub const TSX_SPEC: JsFamilySpec = JsFamilySpec {
     name: "tsx",
     extensions: &["tsx"],
+    contract_kinds: TS_CONTRACT_KINDS,
     grammar: || tree_sitter_typescript::LANGUAGE_TSX.into(),
 };
 
 pub const JS_SPEC: JsFamilySpec = JsFamilySpec {
     name: "javascript",
     extensions: &["js", "jsx", "mjs", "cjs"],
+    contract_kinds: &[],
     grammar: || tree_sitter_javascript::LANGUAGE.into(),
 };

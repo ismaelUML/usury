@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
+from usury import __version__
+
 CACHE_TTL_SECS = 24 * 3600
 
 # GraphQL nos deja bajar 50 PRs con archivos, review threads y estados de review en
@@ -77,7 +79,7 @@ def _http_json(
 ) -> dict[str, object] | list[object]:
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "usury-cli/0.1",
+        "User-Agent": f"usury-cli/{__version__}",
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -216,6 +218,8 @@ def load_github_prs(
     if "/" not in repo_slug:
         raise ValueError(f"Formato invalido '{repo_slug}'. Usa 'owner/repo'.")
     owner, name = repo_slug.split("/", 1)
+    if not owner or not name or "/" in name or ".." in owner or ".." in name:
+        raise ValueError(f"Slug de repositorio invalido '{repo_slug}'. Usa 'owner/repo'.")
 
     cfile = _cache_file(repo_path, repo_slug)
     if use_cache and cfile.is_file():
@@ -255,10 +259,11 @@ def load_github_prs(
 def aggregate_pr_friction(
     prs: list[PullRequestRecord],
     after_ts: int | None = None,
+    before_ts: int | None = None,
 ) -> dict[str, FilePrFriction]:
     """
-    Agrega friccion real de review por archivo. Si `after_ts` se pasa, filtra estrictamente
-    PRs mergeados DESPUES del corte temporal T1/T2 para evitar leakage en calibracion.
+    Agrega friccion real de review por archivo. Los limites `(after_ts, before_ts]` permiten
+    aislar estrictamente PRs de T2 vs T3 en validacion rolling-origin sin leakage temporal.
     """
     pr_counts: dict[str, int] = defaultdict(int)
     chg_req: dict[str, int] = defaultdict(int)
@@ -266,6 +271,8 @@ def aggregate_pr_friction(
 
     for pr in prs:
         if after_ts is not None and pr.merged_at_ts <= after_ts:
+            continue
+        if before_ts is not None and pr.merged_at_ts > before_ts:
             continue
         # Ignoramos mega-PRs de formateo (>30 archivos) para no ensuciar friccion por archivo
         if len(pr.files) > 30:
