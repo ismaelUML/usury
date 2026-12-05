@@ -18,7 +18,7 @@ function hexWithAlpha(color, alpha) {
   const c = color.trim();
   if (c.startsWith("#")) {
     const full = c.length === 4 ? c[1] + c[1] + c[2] + c[2] + c[3] + c[3] : c.slice(1, 7);
-    const n = parseInt(full, 16);
+    const n = Number.parseInt(full, 16);
     if (!Number.isNaN(n)) return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
   }
   return c;

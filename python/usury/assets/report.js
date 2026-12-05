@@ -238,7 +238,7 @@ function openDrawer(f) {
 
   document.getElementById("drawerCopyBtn").addEventListener("click", (e) => {
     const snippet = `[Usury #${f.rank}] ${f.path} (Score ${f.score}, ${f.diagnosis}): ${f.action}`;
-    copyText(snippet, e.currentTarget);
+    void copyText(snippet, e.currentTarget);
   });
 
   drawer.classList.add("open");
@@ -316,7 +316,7 @@ DATA.files.slice(0, 3).forEach(f => {
   copyBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     const snippet = `[Usury #${f.rank}] ${f.path} (Score ${f.score}, ${f.diagnosis}): ${f.action}`;
-    copyText(snippet, copyBtn);
+    void copyText(snippet, copyBtn);
   });
   el.addEventListener("click", () => openDrawer(f));
   el.addEventListener("keydown", (ev) => {
