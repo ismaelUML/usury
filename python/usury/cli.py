@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated
 
@@ -10,6 +11,15 @@ from rich.table import Table
 
 from usury import __version__
 from usury._core import backtest_repo
+from usury.agent_output import (
+    FocusMode,
+    build_context_pack,
+    format_analysis_jsonl,
+    format_diff_jsonl,
+    query_target,
+    serialize_analysis_agent,
+    verify_diff_change,
+)
 from usury.calibration import (
     PILLAR_NAMES,
     CalibrationReport,
@@ -19,6 +29,7 @@ from usury.calibration import (
 )
 from usury.config import load_config
 from usury.diff import classify_coupling_kind, render_diff_markdown
+from usury.mcp_server import UsuryMCPServer
 from usury.pipeline import AnalysisOptions, run_analysis, run_diff
 from usury.report_html import generate_html_report
 
@@ -145,6 +156,14 @@ def analyze(
         Path | None,
         typer.Option("--html", help="Exporta un reporte HTML estatico autocontenido a esta ruta."),
     ] = None,
+    output_format: Annotated[
+        str,
+        typer.Option("--format", "-f", help="Formato de salida: rich | agent | jsonl"),
+    ] = "rich",
+    focus: Annotated[
+        str,
+        typer.Option("--focus", help="Enfoque de ranking para salidas de agente: all | hotspots | coupling | rework"),
+    ] = "all",
     coverage: Annotated[
         Path | None,
         typer.Option("--coverage", help="Ruta a reporte LCOV (lcov.info) o Cobertura XML (coverage.xml)."),
@@ -177,6 +196,31 @@ def analyze(
             auto_coverage=not no_coverage,
         ),
     )
+
+    fmt = output_format.lower()
+    if fmt in ("agent", "jsonl"):
+        focus_val: FocusMode = (
+            focus.lower() if focus.lower() in ("all", "hotspots", "coupling", "rework") else "all"  # type: ignore[assignment]
+        )
+        payload = serialize_analysis_agent(res, top=top, focus=focus_val)
+        if fmt == "jsonl":
+            typer.echo(format_analysis_jsonl(payload))
+        else:
+            typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        if html_out is not None:
+            generate_html_report(
+                repo_name=repo_path.name,
+                total_commits=res.total_commits,
+                elapsed_ms=res.elapsed_ms,
+                cal=res.calibration,
+                hotspots=res.hotspots,
+                coupling_pairs=res.coupling_pairs,
+                config=res.config,
+                output_path=html_out,
+                coverage_by_file=res.coverage_by_file,
+                coverage_source=res.coverage_source,
+            )
+        return
 
     if res.pr_warning:
         console.print(f"[yellow]Aviso GitHub PRs omitidos:[/yellow] {res.pr_warning}")
@@ -310,7 +354,7 @@ def diff(
     no_coverage: Annotated[bool, typer.Option("--no-coverage")] = False,
     output_format: Annotated[
         str,
-        typer.Option("--format", "-f", help="Formato de salida: rich | markdown"),
+        typer.Option("--format", "-f", help="Formato de salida: rich | markdown | agent | jsonl"),
     ] = "rich",
     fail_on_regression: Annotated[
         bool,
@@ -337,8 +381,15 @@ def diff(
     cal = pipe.analysis.calibration
     cfg = pipe.analysis.config
 
-    if output_format.lower() == "markdown":
+    fmt = output_format.lower()
+    if fmt == "markdown":
         typer.echo(render_diff_markdown(report, cal))
+    elif fmt in ("agent", "jsonl"):
+        verified = verify_diff_change(pipe)
+        if fmt == "jsonl":
+            typer.echo(format_diff_jsonl(verified))
+        else:
+            typer.echo(json.dumps(verified, ensure_ascii=False, indent=2))
     else:
         ref_label = f"{base}..{head}" if head else f"{base} -> working tree"
         contract_seg = (
@@ -520,6 +571,70 @@ def backtest(
             str(r.t2_rework_lines),
         )
     console.print(bt_table)
+
+
+@app.command()
+def query(
+    repo: Annotated[Path, typer.Argument(help="Ruta del repositorio git.")] = Path("."),
+    target: Annotated[str, typer.Argument(help="Ruta de archivo (exacta o sufijo) o nombre de funcion.")] = "",
+    coverage: Annotated[Path | None, typer.Option("--coverage")] = None,
+    no_coverage: Annotated[bool, typer.Option("--no-coverage")] = False,
+    output_format: Annotated[
+        str, typer.Option("--format", "-f", help="Formato de salida: agent | rich")
+    ] = "agent",
+) -> None:
+    """Consulta el desglose exacto de 4 pilares e historial de un archivo o funcion."""
+    if not target.strip():
+        console.print("[bold red]Error:[/bold red] indica un archivo o funcion para consultar.")
+        raise typer.Exit(code=1)
+    repo_path = _validate_repo(repo)
+    res = run_analysis(
+        repo_path,
+        AnalysisOptions(coverage_path=coverage, auto_coverage=not no_coverage),
+    )
+    payload = query_target(res, target)
+    if output_format.lower() == "rich" and payload["results"]:
+        for item in payload["results"]:  # type: ignore[union-attr]
+            console.print(
+                Panel(
+                    f"[bold]#{item['rank']} {item['path']}[/bold] ({item['role']})  Score: [bold]{item['score']}[/bold]/100\n"
+                    f"Driver: {item['diagnosis']} | Action: {item['recommended_action']}\n"
+                    f"Contributions: {item['contributions']} | Coverage: {item['coverage']}",
+                    border_style="cyan",
+                )
+            )
+    else:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+@app.command()
+def context(
+    repo: Annotated[Path, typer.Argument(help="Ruta del repositorio git.")] = Path("."),
+    top: Annotated[int, typer.Option("--top", "-k", help="Cantidad de hotspots a incluir.")] = 5,
+    output_format: Annotated[
+        str, typer.Option("--format", "-f", help="Formato: markdown | canon")
+    ] = "markdown",
+    coverage: Annotated[Path | None, typer.Option("--coverage")] = None,
+    no_coverage: Annotated[bool, typer.Option("--no-coverage")] = False,
+) -> None:
+    """Genera un Debt Context Pack compacto para system prompts o memoria Canon."""
+    repo_path = _validate_repo(repo)
+    res = run_analysis(
+        repo_path,
+        AnalysisOptions(coverage_path=coverage, auto_coverage=not no_coverage),
+    )
+    mode = "canon" if output_format.lower() == "canon" else "markdown"
+    pack = build_context_pack(res, top=top, mode=mode)
+    if isinstance(pack, str):
+        typer.echo(pack)
+    else:
+        typer.echo(json.dumps(pack, ensure_ascii=False, indent=2))
+
+
+@app.command()
+def mcp() -> None:
+    """Inicia el servidor MCP nativo (stdio JSON-RPC 2.0) para agentes de codigo."""
+    UsuryMCPServer().serve_stdio()
 
 
 if __name__ == "__main__":

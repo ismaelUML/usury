@@ -85,6 +85,8 @@ Reproducible via `python scripts/bench.py <repo1> <repo2> ...` (Windows x64 MSVC
 |  |-- pipeline.py         Pure orchestration (core + config + cov + PR) |
 |  |-- calibration.py      Rolling T1->T2->T3 OOS, baselines, 95% CIs  |
 |  |-- coverage.py         Optional LCOV + Cobertura XML HEAD overlay  |
+|  |-- agent_output.py     JSON/JSONL, context pack, Canon verification|
+|  |-- mcp_server.py       Zero-dep stdio JSON-RPC 2.0 MCP server      |
 |  |-- github_evidence.py  Optional GraphQL PR review friction + cache |
 |  |-- diff.py             PR impact, AST deltas, forgotten co-changes |
 |  |-- report_html.py      Offline HTML assembler (`assets/` CSS/JS)   |
@@ -166,6 +168,41 @@ low_coverage_threshold = 0.50
 
 - Copy [`examples/usury-pr-comment.yml`](examples/usury-pr-comment.yml) into `.github/workflows/` to automatically post and update a single sticky PR impact table on every Pull Request.
 - `.github/workflows/release.yml` builds multi-platform `abi3` wheels on `v*` tags and supports optional PyPI Trusted Publishing (set repository variable `PUBLISH_PYPI=true` after registering the publisher on PyPI).
+
+### AI Coding Agents, MCP Server & Canon Integration
+
+Usury ships a zero-dependency **stdio JSON-RPC 2.0 MCP server** (`usury mcp`) exposing `usury_analyze`, `usury_diff`, `usury_query`, `usury_suggest_remediation`, and `usury_context_pack`. Add it to `mcp_config.json` right alongside [Canon](https://github.com/ismiowo/Canon):
+
+```json
+{
+  "mcpServers": {
+    "usury": {
+      "command": "usury",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Structured CLI modes for scripts and closed-loop verification:
+
+```bash
+# Machine-readable JSON / JSONL with confidence intervals and baselines
+usury analyze path/to/repo --format agent --focus hotspots
+usury analyze path/to/repo --format jsonl
+
+# Exact 4-pillar math + history for a file or function
+usury query path/to/repo src/core.py
+
+# Compact Debt Context Pack for agent prompts or Canon (`learned:debt:*` facts)
+usury context path/to/repo --format markdown
+usury context path/to/repo --format canon
+
+# Closed-loop diff verdict (`improved` | `neutral` | `regressed`) + Canon assertion payloads
+usury diff path/to/repo --base main --head HEAD --format agent
+```
+
+To respect Canon's HMAC authority boundary, Usury never writes directly to `.canon/events.jsonl` or reads `~/.canon/secret.key`; instead it emits deterministic `canon_assert_fact` payloads under `learned:debt:*` (supported out-of-the-box by Canon's `canon_policy.yaml`).
 
 ---
 
