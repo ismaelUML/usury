@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -298,7 +300,7 @@ def test_context_pack_markdown_and_canon_modes(tmp_path: Path) -> None:
     assert all(f["slot_type"] in ("SINGLE_VALUED", "ACCUMULATIVE") for f in facts)
 
 
-def test_mcp_server_jsonrpc_protocol_and_all_tools() -> None:
+def test_mcp_server_jsonrpc_protocol_and_all_tools(tmp_path: Path) -> None:
     repo_root = str(Path(__file__).resolve().parents[1])
     server = UsuryMCPServer(cache_ttl_secs=60.0)
 
@@ -399,6 +401,51 @@ def test_mcp_server_jsonrpc_protocol_and_all_tools() -> None:
     assert parsed_ctx["target_system"] == "canon"
     assert len(parsed_ctx["facts"]) >= 1
 
+    # Build a tiny self-contained 2-commit git repo for usury_diff so the test
+    # never breaks on shallow CI checkouts (fetch-depth: 1 has no HEAD~1).
+    mini_repo = tmp_path / "mini_repo"
+    mini_repo.mkdir()
+    git_env = {"GIT_TERMINAL_PROMPT": "0"}
+
+    def _git(*args: str) -> None:
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(mini_repo),
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, **git_env},
+        )
+
+    _git("init")
+    (mini_repo / "app.py").write_text(
+        "def process(x):\n"
+        "    if x > 0:\n"
+        "        for i in range(x):\n"
+        "            if i % 2 == 0:\n"
+        "                return i\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    _git("add", "app.py")
+    _git("commit", "-m", "feat: initial implementation")
+    (mini_repo / "app.py").write_text(
+        "def process(x):\n    return 0 if x <= 0 else 0\n",
+        encoding="utf-8",
+    )
+    _git("add", "app.py")
+    _git("commit", "-m", "refactor: simplify process branching")
+
     diff_resp = server.handle_message(
         {
             "jsonrpc": "2.0",
@@ -406,7 +453,7 @@ def test_mcp_server_jsonrpc_protocol_and_all_tools() -> None:
             "method": "tools/call",
             "params": {
                 "name": "usury_diff",
-                "arguments": {"repo_path": repo_root, "base": "HEAD~1", "head": "HEAD", "min_commits": 1},
+                "arguments": {"repo_path": str(mini_repo), "base": "HEAD~1", "head": "HEAD", "min_commits": 1},
             },
         }
     )
