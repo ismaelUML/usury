@@ -9,7 +9,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from usury import __version__
-from usury._core import analyze_with_backtest, backtest_repo, diff_repo_ast
+from usury._core import backtest_repo
 from usury.calibration import (
     PILLAR_NAMES,
     CalibrationReport,
@@ -18,8 +18,8 @@ from usury.calibration import (
     score_hotspots,
 )
 from usury.config import load_config
-from usury.diff import classify_coupling_kind, evaluate_diff_impact, render_diff_markdown
-from usury.github_evidence import FilePrFriction, aggregate_pr_friction, load_github_prs
+from usury.diff import classify_coupling_kind, render_diff_markdown
+from usury.pipeline import AnalysisOptions, run_analysis, run_diff
 from usury.report_html import generate_html_report
 
 app = typer.Typer(
@@ -50,6 +50,7 @@ def _render_calibration_panel(
     total_ms: float,
     total_commits: int,
     pr_status: str | None = None,
+    cov_status: str | None = None,
 ) -> None:
     conf_color = {"high": "green", "medium": "yellow", "low": "red"}[cal.confidence]
     weights_line = " | ".join(
@@ -73,6 +74,7 @@ def _render_calibration_panel(
     )
     social_line = f"\n[dim]{cal.social_note}[/dim]" if cal.social_note else ""
     pr_line = f"\nEvidencia GitHub PRs: {pr_status}" if pr_status else ""
+    cov_line = f"\nCobertura HEAD (overlay, fuera de T1->T2): {cov_status}" if cov_status else ""
 
     console.print(
         Panel(
@@ -85,7 +87,8 @@ def _render_calibration_panel(
             f"{baselines_line}\n"
             f"Pesos calibrados (lambda={cal.shrinkage_lambda:.2f}): {weights_line}"
             f"{social_line}"
-            f"{pr_line}",
+            f"{pr_line}"
+            f"{cov_line}",
             border_style="cyan",
         )
     )
@@ -113,6 +116,17 @@ def _format_driver_evidence(item: ScoredHotspot) -> str:
     return f"churn ({f.commits} commits, {f.churn_lines}L)"
 
 
+def _format_cov_cell(line_rate: float | None, low_threshold: float) -> str:
+    if line_rate is None:
+        return "[dim]-[/dim]"
+    pct = line_rate * 100.0
+    if line_rate < low_threshold:
+        return f"[bold red]{pct:.0f}%[/bold red]"
+    if line_rate >= 0.80:
+        return f"[green]{pct:.0f}%[/green]"
+    return f"[yellow]{pct:.0f}%[/yellow]"
+
+
 @app.command()
 def analyze(
     repo: Annotated[
@@ -131,6 +145,14 @@ def analyze(
         Path | None,
         typer.Option("--html", help="Exporta un reporte HTML estatico autocontenido a esta ruta."),
     ] = None,
+    coverage: Annotated[
+        Path | None,
+        typer.Option("--coverage", help="Ruta a reporte LCOV (lcov.info) o Cobertura XML (coverage.xml)."),
+    ] = None,
+    no_coverage: Annotated[
+        bool,
+        typer.Option("--no-coverage", help="Desactiva la auto-deteccion de archivos de cobertura locales."),
+    ] = False,
     github: Annotated[
         str | None,
         typer.Option("--github", help="Slug 'owner/repo' para sumar friccion real de PR reviews."),
@@ -140,72 +162,51 @@ def analyze(
 ) -> None:
     """Analiza el repo, calibra pesos por backtest T1->T2 y rankea los hotspots reales."""
     repo_path = _validate_repo(repo)
-    cfg = load_config(repo_path)
-
-    full = analyze_with_backtest(
-        str(repo_path),
-        max_commits=max_commits,
-        min_commits=min_commits,
-        rework_days=rework_days,
-        half_life_days=half_life_days,
-        include_tests=include_tests,
+    res = run_analysis(
+        repo_path,
+        AnalysisOptions(
+            max_commits=max_commits,
+            min_commits=min_commits,
+            rework_days=rework_days,
+            half_life_days=half_life_days,
+            include_tests=include_tests,
+            github_slug=github,
+            max_prs=max_prs,
+            use_pr_cache=not no_cache,
+            coverage_path=coverage,
+            auto_coverage=not no_coverage,
+        ),
     )
-    snap = full.snapshot
-    bt = full.backtest
 
-    pr_all: dict[str, FilePrFriction] = {}
-    pr_t2: dict[str, FilePrFriction] | None = None
-    pr_t3: dict[str, FilePrFriction] | None = None
-    pr_status: str | None = None
-    if github:
-        try:
-            prs, mode = load_github_prs(
-                repo_path,
-                github,
-                max_prs=max_prs,
-                use_cache=not no_cache,
-            )
-            pr_all = aggregate_pr_friction(prs)
-            eval_cut = int(getattr(bt, "eval_split_ts", 0) or 0)
-            pr_t2 = aggregate_pr_friction(
-                prs,
-                after_ts=bt.split_ts,
-                before_ts=eval_cut if eval_cut > 0 else None,
-            )
-            pr_t3 = aggregate_pr_friction(prs, after_ts=eval_cut) if eval_cut > 0 else None
-            cal_preview_matched = sum(1 for r in bt.rows if r.t1.path in pr_t2)
-            extra = (
-                " [yellow](sin GITHUB_TOKEN: limitado a 15 PRs por REST)[/yellow]"
-                if mode == "rest-no-token"
-                else ""
-            )
-            pr_status = (
-                f"[bold]{len(prs)}[/bold] PRs ({mode}) | "
-                f"{cal_preview_matched} archivos con PRs en T2{extra}"
-            )
-        except (RuntimeError, ValueError, OSError) as exc:
-            console.print(f"[yellow]Aviso GitHub PRs omitidos:[/yellow] {exc}")
+    if res.pr_warning:
+        console.print(f"[yellow]Aviso GitHub PRs omitidos:[/yellow] {res.pr_warning}")
+    if res.coverage_warning:
+        console.print(f"[yellow]Aviso cobertura omitida:[/yellow] {res.coverage_warning}")
 
-    cal = calibrate_from_backtest(
-        bt,
-        t2_pr_friction=pr_t2,
-        t3_pr_friction=pr_t3,
-        config=cfg,
+    cov_status: str | None = None
+    if res.coverage_by_file and res.coverage_source:
+        cov_status = (
+            f"{res.coverage_source} ({len(res.coverage_by_file)} archivos) | "
+            f"[bold red]{len(res.blind_hotspots)}[/bold red] blind hotspots "
+            f"(score >= {res.config.hotspot_score_threshold*100:.0f} y cov < {res.config.low_coverage_threshold*100:.0f}%)"
+        )
+
+    _render_calibration_panel(
+        res.calibration,
+        res.elapsed_ms,
+        res.total_commits,
+        pr_status=res.pr_status,
+        cov_status=cov_status,
     )
-    filtered_files = [f for f in snap.files if not cfg.is_ignored(f.path)]
-    ranked = score_hotspots(filtered_files, cal.weights, config=cfg)
-    interface_paths = {item.snapshot.path for item in ranked if item.is_interface}
-    filtered_pairs = [
-        p for p in snap.coupling_pairs if not cfg.is_ignored(p.file_a) and not cfg.is_ignored(p.file_b)
-    ]
 
-    _render_calibration_panel(cal, full.elapsed_ms, snap.total_commits, pr_status=pr_status)
-
-    if not ranked:
+    if not res.hotspots:
         console.print("[yellow]No se encontraron archivos soportados elegibles en la ventana.[/yellow]")
         return
 
-    hot_table = Table(title=f"Top {min(top, len(ranked))} Hotspots calibrados (evidencia verificable)")
+    has_cov = bool(res.coverage_by_file)
+    blind_paths = {b.snapshot.path for b in res.blind_hotspots}
+
+    hot_table = Table(title=f"Top {min(top, len(res.hotspots))} Hotspots calibrados (evidencia verificable)")
     hot_table.add_column("Archivo", style="cyan", overflow="fold")
     hot_table.add_column("Score", justify="right", style="bold")
     hot_table.add_column("Commits", justify="right")
@@ -213,16 +214,20 @@ def analyze(
     hot_table.add_column("Rework", justify="right")
     hot_table.add_column("MaxFnCog", justify="right")
     hot_table.add_column("InHub", justify="right")
-    if pr_all:
+    if has_cov:
+        hot_table.add_column("Cov", justify="right")
+    if res.pr_all:
         hot_table.add_column("PR Friction", justify="right")
     hot_table.add_column("Driver dominante", style="magenta")
 
-    for item in ranked[:top]:
+    for item in res.hotspots[:top]:
         f = item.snapshot
         tags: list[str] = []
+        if f.path in blind_paths:
+            tags.append("[bold red][blind][/bold red]")
         if item.is_interface:
             tags.append("[cyan][interface][/cyan]")
-        if cfg.is_essential(f.path):
+        if res.config.is_essential(f.path):
             tags.append("[dim][essential][/dim]")
         label = f"{f.path} {' '.join(tags)}" if tags else f.path
         row_cells = [
@@ -234,16 +239,19 @@ def analyze(
             "-" if item.is_interface else str(f.max_func_cognitive),
             f"{f.in_coupled_partners} ({f.coupling_cochanges})",
         ]
-        if pr_all:
-            prf = pr_all.get(f.path)
+        if has_cov:
+            fcov = res.coverage_by_file.get(f.path)
             row_cells.append(
-                f"{prf.avg_friction:.1f} ({prf.pr_count} PRs)" if prf else "-"
+                _format_cov_cell(fcov.line_rate if fcov else None, res.config.low_coverage_threshold)
             )
+        if res.pr_all:
+            prf = res.pr_all.get(f.path)
+            row_cells.append(f"{prf.avg_friction:.1f} ({prf.pr_count} PRs)" if prf else "-")
         row_cells.append(_format_driver_evidence(item))
         hot_table.add_row(*row_cells)
     console.print(hot_table)
 
-    if filtered_pairs:
+    if res.coupling_pairs:
         console.print()
         cp_table = Table(title="Top Acoplamiento Temporal (archivos que cambian juntos)")
         cp_table.add_column("Archivo A", style="cyan", overflow="fold")
@@ -252,9 +260,9 @@ def analyze(
         cp_table.add_column("Co-cambios", justify="right")
         cp_table.add_column("P(B|A)", justify="right")
         cp_table.add_column("P(A|B)", justify="right")
-        for pair in filtered_pairs[:8]:
+        for pair in res.coupling_pairs[:8]:
             scope = "[yellow]cross[/yellow]" if getattr(pair, "cross_boundary", False) else "[dim]local[/dim]"
-            kind = classify_coupling_kind(pair.file_a, pair.file_b, interface_paths)
+            kind = classify_coupling_kind(pair.file_a, pair.file_b, res.interface_paths)
             kind_suffix = " [cyan]iface[/cyan]" if kind != "src-src" else ""
             cp_table.add_row(
                 pair.file_a,
@@ -269,13 +277,15 @@ def analyze(
     if html_out is not None:
         written = generate_html_report(
             repo_name=repo_path.name,
-            total_commits=snap.total_commits,
-            elapsed_ms=full.elapsed_ms,
-            cal=cal,
-            hotspots=ranked,
-            coupling_pairs=filtered_pairs,
-            config=cfg,
+            total_commits=res.total_commits,
+            elapsed_ms=res.elapsed_ms,
+            cal=res.calibration,
+            hotspots=res.hotspots,
+            coupling_pairs=res.coupling_pairs,
+            config=res.config,
             output_path=html_out,
+            coverage_by_file=res.coverage_by_file,
+            coverage_source=res.coverage_source,
         )
         console.print(f"\n[green]Reporte HTML generado en:[/green] {written.resolve()}")
 
@@ -293,6 +303,11 @@ def diff(
     rework_days: Annotated[int, typer.Option("--rework-days")] = 14,
     half_life_days: Annotated[float, typer.Option("--half-life-days")] = 180.0,
     include_tests: Annotated[bool, typer.Option("--include-tests")] = False,
+    coverage: Annotated[
+        Path | None,
+        typer.Option("--coverage", help="Ruta a reporte LCOV o Cobertura XML para cruzar cobertura en el diff."),
+    ] = None,
+    no_coverage: Annotated[bool, typer.Option("--no-coverage")] = False,
     output_format: Annotated[
         str,
         typer.Option("--format", "-f", help="Formato de salida: rich | markdown"),
@@ -304,34 +319,23 @@ def diff(
 ) -> None:
     """Analiza el impacto de un PR o working tree: hotspots tocados, delta AST y co-cambios olvidados."""
     repo_path = _validate_repo(repo)
-    cfg = load_config(repo_path)
-
-    full = analyze_with_backtest(
-        str(repo_path),
-        max_commits=max_commits,
-        min_commits=min_commits,
-        rework_days=rework_days,
-        half_life_days=half_life_days,
-        include_tests=include_tests,
-    )
-    diff_res = diff_repo_ast(str(repo_path), base, head, include_tests=include_tests)
-
-    cal = calibrate_from_backtest(full.backtest, config=cfg)
-    ranked = score_hotspots(
-        [f for f in full.snapshot.files if not cfg.is_ignored(f.path)],
-        cal.weights,
-        config=cfg,
-    )
-
-    report = evaluate_diff_impact(
+    pipe = run_diff(
+        repo_path,
         base_ref=base,
         head_ref=head,
-        changed_files=diff_res.changed_files,
-        ast_deltas=diff_res.ast_deltas,
-        ranked_hotspots=ranked,
-        coupling_pairs=full.snapshot.coupling_pairs,
-        config=cfg,
+        options=AnalysisOptions(
+            max_commits=max_commits,
+            min_commits=min_commits,
+            rework_days=rework_days,
+            half_life_days=half_life_days,
+            include_tests=include_tests,
+            coverage_path=coverage,
+            auto_coverage=not no_coverage,
+        ),
     )
+    report = pipe.diff_report
+    cal = pipe.analysis.calibration
+    cfg = pipe.analysis.config
 
     if output_format.lower() == "markdown":
         typer.echo(render_diff_markdown(report, cal))
@@ -342,26 +346,40 @@ def diff(
             if report.contract_changes
             else ""
         )
+        blind_seg = (
+            f" | Blind hotspots: [bold red]{report.blind_hotspot_hits}[/bold red]"
+            if report.blind_hotspot_hits
+            else ""
+        )
         console.print(
             Panel(
                 f"[bold]Usury Diff[/bold] ({ref_label})  "
-                f"[dim](Rust core: {full.elapsed_ms + diff_res.elapsed_ms:.1f} ms)[/dim]\n"
-                f"Archivos modificados en diff: [bold]{len(diff_res.changed_files)}[/bold] | "
+                f"[dim](Rust core: {pipe.analysis.elapsed_ms + pipe.diff_elapsed_ms:.1f} ms)[/dim]\n"
+                f"Archivos modificados en diff: [bold]{pipe.changed_count}[/bold] | "
                 f"Hotspots criticos tocados: [bold]{report.critical_hotspot_hits}[/bold] | "
                 f"Regresiones de MaxFnCog: [bold]{report.complexity_regressions}[/bold] | "
-                f"Posibles co-cambios olvidados: [bold]{len(report.missing_partners)}[/bold]{contract_seg}",
+                f"Posibles co-cambios olvidados: [bold]{len(report.missing_partners)}[/bold]"
+                f"{contract_seg}{blind_seg}",
                 border_style="yellow"
-                if (report.critical_hotspot_hits or report.missing_partners or report.contract_changes)
+                if (
+                    report.critical_hotspot_hits
+                    or report.missing_partners
+                    or report.contract_changes
+                    or report.blind_hotspot_hits
+                )
                 else "green",
             )
         )
 
         if report.touched_files:
+            has_cov = any(t.coverage is not None for t in report.touched_files)
             t_table = Table(title="Impacto en archivos modificados")
             t_table.add_column("Archivo", style="cyan", overflow="fold")
             t_table.add_column("Score (Rank)", justify="right", style="bold")
             t_table.add_column("MaxFnCog Delta", justify="right")
             t_table.add_column("SLOC Delta", justify="right")
+            if has_cov:
+                t_table.add_column("Cov", justify="right")
             t_table.add_column("Fixes hist.", justify="right")
             t_table.add_column("Driver / Nota", style="magenta")
 
@@ -387,11 +405,17 @@ def diff(
                     else "-"
                 )
                 note = _format_driver_evidence(t.hotspot) if t.hotspot else "sin historial"
+                if t.is_blind_hotspot:
+                    note = f"[blind] {note}"
                 if t.is_interface:
                     note = f"[interface] {note}"
                 if t.is_essential:
                     note = f"[essential] {note}"
-                t_table.add_row(t.path, score_s, cog_s, sloc_s, fix_s, note)
+                cells = [t.path, score_s, cog_s, sloc_s]
+                if has_cov:
+                    cells.append(_format_cov_cell(t.coverage, cfg.low_coverage_threshold))
+                cells.extend([fix_s, note])
+                t_table.add_row(*cells)
             console.print(t_table)
         else:
             console.print("[dim]No se modificaron archivos soportados trackeados en este diff.[/dim]")

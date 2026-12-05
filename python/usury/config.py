@@ -20,6 +20,7 @@ class UsuryConfig:
     interfaces: tuple[str, ...] = field(default_factory=tuple)
     hotspot_score_threshold: float = 0.75
     min_missing_coupling_conf: float = 0.45
+    low_coverage_threshold: float = 0.50
 
     def is_ignored(self, rel_path: str) -> bool:
         norm = rel_path.replace("\\", "/")
@@ -52,4 +53,5 @@ def load_config(repo_path: Path) -> UsuryConfig:
         interfaces=tuple(str(p) for p in raw.get("interfaces", [])),
         hotspot_score_threshold=float(raw.get("hotspot_score_threshold", 0.75)),
         min_missing_coupling_conf=float(raw.get("min_missing_coupling_conf", 0.45)),
+        low_coverage_threshold=float(raw.get("low_coverage_threshold", 0.50)),
     )

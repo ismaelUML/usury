@@ -82,11 +82,13 @@ Reproducible via `python scripts/bench.py <repo1> <repo2> ...` (Windows x64 MSVC
                                    v
 +----------------------------------------------------------------------+
 | Python Layer (usury)                                                 |
+|  |-- pipeline.py         Pure orchestration (core + config + cov + PR) |
 |  |-- calibration.py      Rolling T1->T2->T3 OOS, baselines, 95% CIs  |
+|  |-- coverage.py         Optional LCOV + Cobertura XML HEAD overlay  |
 |  |-- github_evidence.py  Optional GraphQL PR review friction + cache |
 |  |-- diff.py             PR impact, AST deltas, forgotten co-changes |
-|  |-- report_html.py      Offline self-contained interactive ledger   |
-|  +-- cli.py              Typer + Rich CLI                            |
+|  |-- report_html.py      Offline HTML assembler (`assets/` CSS/JS)   |
+|  +-- cli.py              Thin Typer + Rich terminal adapter          |
 +----------------------------------------------------------------------+
 ```
 
@@ -127,20 +129,23 @@ uv run --no-sync pytest -v
 # 1. Analyze any local repository + export offline interactive HTML report
 usury analyze path/to/repo --html report.html
 
-# 2. Tune recency decay (default: 180-day half-life; pass 0 to disable)
+# 2. Cross-reference hotspots with HEAD test coverage (LCOV or Cobertura XML)
+usury analyze path/to/repo --coverage coverage/lcov.info --html report.html
+
+# 3. Tune recency decay (default: 180-day half-life; pass 0 to disable)
 usury analyze path/to/repo --half-life-days 365
 
-# 3. Enrich calibration with real GitHub PR review friction (set GITHUB_TOKEN for GraphQL)
+# 4. Enrich calibration with real GitHub PR review friction (set GITHUB_TOKEN for GraphQL)
 usury analyze path/to/repo --github owner/repo --max-prs 150
 
-# 4. Inspect a PR / branch diff (terminal table or GitHub Actions Markdown)
+# 5. Inspect a PR / branch diff (terminal table or GitHub Actions Markdown)
 usury diff path/to/repo --base main --head HEAD
-usury diff path/to/repo --base main --head HEAD --format markdown
+usury diff path/to/repo --base main --head HEAD --coverage coverage.xml --format markdown
 
-# 5. Audit Usury's rolling out-of-sample accuracy against all baselines
+# 6. Audit Usury's rolling out-of-sample accuracy against all baselines
 usury backtest path/to/repo
 
-# 6. Run reproducible speed and rolling-OOS benchmarks across repos
+# 7. Run reproducible speed and rolling-OOS benchmarks across repos
 python scripts/bench.py path/to/repo1 path/to/repo2
 ```
 
@@ -154,6 +159,7 @@ essential_modules = ["src/payments/**", "src/auth/**"]
 interfaces = ["**/ports/**", "**/interfaces/**", "**/types/**"]
 hotspot_score_threshold = 0.75
 min_missing_coupling_conf = 0.45
+low_coverage_threshold = 0.50
 ```
 
 ### GitHub Actions PR Comments & Releases
